@@ -1,0 +1,18 @@
+[Unit]
+Description=frame-SLO: Single Link Operation Wi-Fi mutual exclusion for Steam Frame
+Documentation=file:///var/lib/frame-slo/frame-slo.sh
+After=NetworkManager.service systemd-udev-trigger.service
+ConditionPathExists=/usr/bin/iw
+ConditionPathExists=/usr/bin/nmcli
+ConditionPathExists=/var/lib/frame-slo/frame-slo.sh
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/frame-slo
+ExecStart=/usr/bin/bash /var/lib/frame-slo/frame-slo.sh
+Restart=always
+RestartSec=5s
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=multi-user.target

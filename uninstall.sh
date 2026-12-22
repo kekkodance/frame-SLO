@@ -1,0 +1,55 @@
+#!/bin/sh
+# Completely remove frame-SLO from Valve Steam Frame and restore stock defaults.
+#
+# Works both offline and piped via curl:
+#   curl -fsSL https://raw.githubusercontent.com/kekkodance/frame-SLO/main/uninstall.sh | sh
+#   sudo /var/lib/frame-slo/uninstall.sh
+set -eu
+
+REPO_RAW="${FRAME_SLO_RAW_URL:-https://raw.githubusercontent.com/kekkodance/frame-SLO/main}"
+
+TMP_U=""
+cleanup_tmp() {
+    [ -n "${FRAME_SLO_CLEANUP_FILE:-}" ] && rm -f "$FRAME_SLO_CLEANUP_FILE"
+}
+trap cleanup_tmp EXIT
+
+if [ "$(id -u)" -ne 0 ]; then
+    if [ -n "${0:-}" ] && [ -f "$0" ]; then
+        TARGET="$0"
+    else
+        TMP_U=$(mktemp)
+        curl -fsSL "${REPO_RAW}/uninstall.sh" -o "$TMP_U"
+        TARGET="$TMP_U"
+    fi
+    if [ -r /dev/tty ]; then
+        exec sudo env "FRAME_SLO_CLEANUP_FILE=$TMP_U" sh "$TARGET" </dev/tty
+    else
+        exec sudo env "FRAME_SLO_CLEANUP_FILE=$TMP_U" sh "$TARGET"
+    fi
+fi
+
+echo "=== Uninstalling frame-SLO ==="
+systemctl disable --now frame-slo.service >/dev/null 2>&1 || true
+
+rm -f /etc/systemd/system/frame-slo.service \
+      /etc/systemd/system/multi-user.target.wants/frame-slo.service \
+      /etc/default/frame-slo \
+      /etc/atomic-update.conf.d/frame-slo.conf \
+      /etc/modprobe.d/ath12k.conf \
+      /var/lib/frame-slo/frame-slo.sh \
+      /var/lib/frame-slo/uninstall.sh \
+      /var/lib/frame-slo/status.sh \
+      /run/frame-slo.log \
+      /run/frame-slo.softap-laststate
+rmdir /var/lib/frame-slo 2>/dev/null || true
+
+systemctl daemon-reload
+
+# Make sure wlan0 is managed and softapmanager is running.
+nmcli device set wlan0 managed yes >/dev/null 2>&1 || true
+systemctl restart softapmanager >/dev/null 2>&1 || true
+
+echo "Removed frame-SLO service, scripts, atomic-update keep list, and /etc/modprobe.d/ath12k.conf."
+echo "NOTE: Reboot to restore stock ath12k rx_reorder_timeout (2,2,2,2)."
+echo "NOTE: If you passed --regdom during install, restore /etc/conf.d/wireless-regdom manually if desired."
