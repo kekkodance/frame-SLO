@@ -13,7 +13,7 @@ Enforces **Single Link Operation** on Valve Steam Frame's shared Qualcomm WCN785
 - **Survives SteamOS updates**: installs a `/etc/atomic-update.conf.d/` keep drop-in and stores scripts on persistent `/var`
 
 > [!NOTE]
-> `frame-SLO` does **not** touch your Wi-Fi regulatory domain by default. If you want it to enforce a country code (e.g. `US`), pass `--regdom US` explicitly and verify local RF regulations first.
+> `frame-SLO` does **not** touch your Wi-Fi regulatory domain by default. On EU 6 GHz routers, forcing `--regdom US` actually **reduces** hardware TX power on Steam Frame (measured `5.0 dBm` under `US` vs `18.5 dBm` under stock `IT`; see [docs/FINDINGS.md](docs/FINDINGS.md)). Only pass `--regdom` if you have a specific reason and verify local RF regulations first.
 
 ## Install
 

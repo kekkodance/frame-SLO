@@ -88,7 +88,19 @@ tx bitrate: 4803.8 MBit/s 320MHz EHT-MCS 11 EHT-NSS 2 EHT-GI 0
 
 Inspecting WCN7850 hardware firmware counters (`ath12k` `fw_stats/pdev_stats` and `htt_stats` types `1`, `9`, `10`) after 40 minutes of live `320 MHz` VR Link streaming on ch 5 explains why `320 MHz` performed worse than `160 MHz`:
 
-- **Actual hardware TX power is `5.0 dBm` (`Channel TX power = 10` half-dBm in `pdev_stats`):** even with `phy` regdom forced to `US` (`mac80211` asking for `24 dBm`), WCN7850 firmware (`board_77.bin` head-SAR / 6 GHz LPI limits + AP TPE) still clamps actual output to `5.0 dBm`.
-- **TX pipeline thrashing at `320 MHz`:** out of `369,460` TX PPDUs tried over the air, firmware recorded **`flush_errs[38] = 316,069`** (`hw_paused = 316,070`, `hw_filt = 316,070`), **`TX timeout = 82,146`**, **`tx_xretry = 18,077`** (~5% of TX PPDUs), **`mpdus_ack_failed = 20,866`**, and **`Dropped due to SW retries = 351,414`**.
+- **Tested while regdom was forced to `US` (`5.0 dBm` hardware TX power, see Section 5 below):** out of `369,460` TX PPDUs tried over the air at `320 MHz`, WCN7850 firmware recorded **`flush_errs[38] = 316,069`** (`hw_paused = 316,070`, `hw_filt = 316,070`), **`TX timeout = 82,146`**, **`tx_xretry = 18,077`** (~5% of TX PPDUs), **`mpdus_ack_failed = 20,866`**, and **`Dropped due to SW retries = 351,414`**.
 - **RX stuck below 4096-QAM:** across `191k` RX PPDUs at `320 MHz`, `rx_mcs` hit `MCS 13 = 0` and `MCS 12 = 12` (peaking at `MCS 7-9`, per-chain RSSI `-47` to `-51 dBm`).
 - **Result:** stick to stock **`160 MHz` Wi-Fi 7 (`EHT`)**. `tools/experimental/test_320mhz_ram.sh` is kept strictly as a RAM-only diagnostic/research script with an automatic rollback watchdog.
+
+---
+
+## 5. Why Forcing `US` Regulatory Domain Hurts 6 GHz in Europe
+
+Forcing `iw reg set US` (or `WIRELESS_REGDOM="US"` in `/etc/conf.d/wireless-regdom`) on a Steam Frame connected to an EU 6 GHz router (TP-Link Archer BE550 broadcasting `Country: DE`, ch `5` / `5975 MHz`) **cut actual WCN7850 hardware TX power by 13.5 dB (22x less power)** compared to leaving regdom stock (`IT`):
+
+| Setting | `iw reg get` 6 GHz global limit | `iw dev wlan0 info` `txpower` | `ath12k` `fw_stats/pdev_stats` `Channel TX power` | Real output |
+|---|---|---|---|---|
+| Forced `US` (`DFS-FCC`) | `(5925 - 7125 @ 320), (N/A, 12)` | `5.00 dBm` | `10` (half-dBm) = **`5.0 dBm`** | `3.2 mW` |
+| Stock `IT` (`DFS-ETSI`) | `(5945 - 6425 @ 320), (N/A, 23)` | **`18.00 dBm`** | `37` (half-dBm) = **`18.5 dBm`** | **`70.8 mW`** |
+
+Linux's `US` `regulatory.db` entry enforces the FCC 6 GHz LPI client cap (`12 dBm`), which combined with an EU router's `DE` Transmit Power Envelope (TPE) beacons and WCN7850 firmware clamps the headset down to `5.0 dBm` (while also adding 35 upper-6 GHz channels that EU routers never transmit on). Removing the `US` override and rebooting into stock `IT` (`DFS-ETSI`) immediately raised hardware `Channel TX power` from `10` (`5.0 dBm`) to `37` (`18.5 dBm`). This is why `frame-SLO` leaves the regulatory domain untouched by default.
