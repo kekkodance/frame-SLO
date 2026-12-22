@@ -8,7 +8,7 @@
 
 - **Dedicated 6 GHz SSID** exclusively for the Steam Frame (do not share with phones/laptops).
 - **Mode:** `802.11ax/be mixed` (Wi-Fi 7) or `802.11ax` (Wi-Fi 6E).
-- **Channel Width:** **`160 MHz`** (or **`20/40/80/160/320 MHz`** for Wi-Fi 7). Avoid `80 MHz` if running `250 Mbps` fixed bitrate.
+- **Channel Width:** **`160 MHz`** (recommended for both Wi-Fi 6E and Wi-Fi 7; avoids `80 MHz` saturation at `250 Mbps` and avoids `320 MHz` WCN7850 firmware TX thrashing).
 - **Channel:** Fixed **PSC** channel (e.g. `5 (PSC)` or `37 (PSC)`), never `Auto`.
 - **OFDMA:** **OFF** *(turning OFDMA off on a TP-Link Archer BE550 immediately cut `Frame -> Router` Wi-Fi ping spikes from `40-185 ms` down to `8.18 ms max`, `p50 = 3.16 ms`)*.
 - **TWT (Target Wake Time):** **OFF**.

@@ -45,7 +45,8 @@ Because SteamOS atomic updates wipe unlisted files in `/etc`, `/etc/atomic-updat
 Controlled A/B tests at fixed `250 Mbps` CBR (`automaticBandwidth: false`, `2540x2540 @ 90 Hz`):
 - **`80 MHz` (`HE`):** `Link BW hist` dipped `< 250 Mbps` for **4.7-9.8%** of windows (down to `70 Mbps`), spiking `Bad link` to **`29.26/min`**, `Holdoff` to **`68.6/min`**, and `fpsVR` dropped frames to **`1.23%`**.
 - **`160 MHz` (`HE`):** `Link BW hist` stayed `>= 350 Mbps` for **99.6-100%** of windows, dropping `Bad link` to **`3.88-5.06/min`** and `Holdoff` to **`7.1-10.6/min`**.
-- **`160 MHz` (`EHT` / Wi-Fi 7):** enables 4096-QAM (`MCS 12-13`, `2,882 Mbps` max PHY vs `2,402 Mbps` on Wi-Fi 6), further cutting `Bad link` to **`2.38/min`**, `Holdoff` to **`3.8/min`**, and `fpsVR` dropped frames to **`0.07%`** (`49` frames across `72,688` frames, `0` reprojected).
+- **`160 MHz` (`EHT` / Wi-Fi 7):** enables 4096-QAM (`MCS 12-13`, `2,882 Mbps` max PHY vs `2,402 Mbps` on Wi-Fi 6), further cutting `Bad link` to **`2.38/min`**, `Holdoff` to **`3.8/min`**, `HostRxLoss` to **`0/min`**, `StreamReset` to **`0.2/min`**, and `fpsVR` dropped frames to **`0.07%`** (`49` frames across `74,291` frames, `0` reprojected).
+- **`320 MHz` (`EHT` / Wi-Fi 7, experimental RAM patch):** performed **significantly worse** than `160 MHz` Wi-Fi 7 across two back-to-back runs (29 min + 10 min, including after power-cycling the switch): `StreamReset` jumped to **`8.8-12.1/min`**, `HostRxLoss` jumped from `0` to **`306-310/min`**, `Bad link` rose to **`4.90/min`**, `Link BW < 250 Mbps` rose from `0.4%` to **`6.6-7.0%`**, and `fpsVR` dropped frames rose to **`0.29-0.30%`**.
 
 Note on Steam VRLink's purple graph blips vs Virtual Desktop: inspecting `driver_vrlink.dll` and `default.vrsettings` confirms VRLink does **not** implement a Virtual Desktop-style +1-frame video jitter buffer (`CAudioJitterBuffer` exists for audio only). VRLink prioritizes minimal latency using FEC + timed UDP retransmit (`enableTimedRetry=1`), so brief 6-11 ms Wi-Fi retries trigger a single-frame `Holdoff` (`NotEncoded`) purple tick on SteamVR's graph rather than adding ~11 ms of permanent buffering latency.
 
@@ -83,4 +84,11 @@ channel 5 (5975 MHz), width: 320 MHz, center1: 6105 MHz
 tx bitrate: 4803.8 MBit/s 320MHz EHT-MCS 11 EHT-NSS 2 EHT-GI 0
 ```
 
-Because Valve likely disabled 320 MHz STA either for `wlanap` coexistence or firmware caution, `tools/experimental/test_320mhz_ram.sh` keeps this strictly RAM-only with an automatic rollback watchdog.
+### Real-world `320 MHz` STA benchmark (why Valve likely stripped it)
+
+Inspecting WCN7850 hardware firmware counters (`ath12k` `fw_stats/pdev_stats` and `htt_stats` types `1`, `9`, `10`) after 40 minutes of live `320 MHz` VR Link streaming on ch 5 explains why `320 MHz` performed worse than `160 MHz`:
+
+- **Actual hardware TX power is `5.0 dBm` (`Channel TX power = 10` half-dBm in `pdev_stats`):** even with `phy` regdom forced to `US` (`mac80211` asking for `24 dBm`), WCN7850 firmware (`board_77.bin` head-SAR / 6 GHz LPI limits + AP TPE) still clamps actual output to `5.0 dBm`.
+- **TX pipeline thrashing at `320 MHz`:** out of `369,460` TX PPDUs tried over the air, firmware recorded **`flush_errs[38] = 316,069`** (`hw_paused = 316,070`, `hw_filt = 316,070`), **`TX timeout = 82,146`**, **`tx_xretry = 18,077`** (~5% of TX PPDUs), **`mpdus_ack_failed = 20,866`**, and **`Dropped due to SW retries = 351,414`**.
+- **RX stuck below 4096-QAM:** across `191k` RX PPDUs at `320 MHz`, `rx_mcs` hit `MCS 13 = 0` and `MCS 12 = 12` (peaking at `MCS 7-9`, per-chain RSSI `-47` to `-51 dBm`).
+- **Result:** stick to stock **`160 MHz` Wi-Fi 7 (`EHT`)**. `tools/experimental/test_320mhz_ram.sh` is kept strictly as a RAM-only diagnostic/research script with an automatic rollback watchdog.

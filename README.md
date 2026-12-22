@@ -53,8 +53,9 @@ Check live status anytime from Konsole:
 3. **[tools/analyze_vrlink.py](tools/analyze_vrlink.py)**
    - Cross-platform Python helper for your PC to inspect SteamVR's `driver_vrlink.txt` (per-minute `StreamReset` / `Bad link` / `ClientRxLoss` / `HostRxLoss`, `Link BW` histogram, and `--period-scan` Rayleigh periodicity check for switch/router stalls).
 
-4. **[tools/experimental/test_320mhz_ram.sh](tools/experimental/test_320mhz_ram.sh)** *(optional, RAM-only)*
-   - Valve's SteamOS `7.2.0` `ath12k.ko` patches out `320 MHz` in `NL80211_IFTYPE_STATION` mode (see [docs/FINDINGS.md](docs/FINDINGS.md)). This script tests restoring upstream `320 MHz` STA **strictly in RAM** on a `/tmp` copy with an automatic gateway-ping rollback watchdog. It never touches `/lib/modules`, and a reboot always restores stock `ath12k.ko`.
+4. **[tools/experimental/test_320mhz_ram.sh](tools/experimental/test_320mhz_ram.sh)** *(experimental, RAM-only, not recommended for daily use)*
+   - Valve's SteamOS `7.2.0` `ath12k.ko` patches out `320 MHz` in `NL80211_IFTYPE_STATION` mode. This script tests restoring upstream `320 MHz` STA **strictly in RAM** on a `/tmp` copy with an automatic gateway-ping rollback watchdog (never touches `/lib/modules`, reboot restores stock `ath12k.ko`).
+   - A/B testing confirmed **stock `160 MHz` Wi-Fi 7 (`EHT`) is much better** than `320 MHz` on current WCN7850 firmware (`0.07%` dropped / `0` HostRxLoss on `160 MHz` vs `306/min` HostRxLoss and `316k` hardware TX flushes on `320 MHz`; see [docs/FINDINGS.md](docs/FINDINGS.md)).
 
 > [!TIP]
 > For companion router, switch, and Windows PC settings (OFDMA/TWT/MLO, `160 MHz` vs `80 MHz`, Realtek NDIS tuning, and unmanaged switch stall diagnostics), see [docs/ROUTER_AND_PC_CHECKLIST.md](docs/ROUTER_AND_PC_CHECKLIST.md).
