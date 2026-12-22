@@ -45,8 +45,7 @@ Because SteamOS atomic updates wipe unlisted files in `/etc`, `/etc/atomic-updat
 Controlled A/B tests at fixed `250 Mbps` CBR (`automaticBandwidth: false`, `2540x2540 @ 90 Hz`):
 - **`80 MHz` (`HE`):** `Link BW hist` dipped `< 250 Mbps` for **4.7-9.8%** of windows (down to `70 Mbps`), spiking `Bad link` to **`29.26/min`**, `Holdoff` to **`68.6/min`**, and `fpsVR` dropped frames to **`1.23%`**.
 - **`160 MHz` (`HE`):** `Link BW hist` stayed `>= 350 Mbps` for **99.6-100%** of windows, dropping `Bad link` to **`3.88-5.06/min`** and `Holdoff` to **`7.1-10.6/min`**.
-- **`160 MHz` (`EHT` / Wi-Fi 7):** enables 4096-QAM (`MCS 12-13`, `2,882 Mbps` max PHY vs `2,402 Mbps` on Wi-Fi 6), further cutting `Bad link` to **`2.38/min`**, `Holdoff` to **`3.8/min`**, `HostRxLoss` to **`0/min`**, `StreamReset` to **`0.2/min`**, and `fpsVR` dropped frames to **`0.07%`** (`49` frames across `74,291` frames, `0` reprojected).
-- **`320 MHz` (`EHT` / Wi-Fi 7, experimental RAM patch):** performed **significantly worse** than `160 MHz` Wi-Fi 7 across two back-to-back runs (29 min + 10 min, including after power-cycling the switch): `StreamReset` jumped to **`8.8-12.1/min`**, `HostRxLoss` jumped from `0` to **`306-310/min`**, `Bad link` rose to **`4.90/min`**, `Link BW < 250 Mbps` rose from `0.4%` to **`6.6-7.0%`**, and `fpsVR` dropped frames rose to **`0.29-0.30%`**.
+- **`160 MHz` (`EHT` / Wi-Fi 7):** enables 4096-QAM (`MCS 12-13`, `2,882 Mbps` max PHY vs `2,402 Mbps` on Wi-Fi 6), further cutting `Bad link` to **`2.38/min`**, `Holdoff` to **`3.8/min`**, `HostRxLoss` to **`0/min`**, `StreamReset` to **`0.2/min`**, and `fpsVR` dropped frames to **`0.07%`** (`49` frames across `74,291` frames, `0` reprojected). With stock `IT` regdom (`18.5 dBm`) and fresh `ath12k` state, `99.42%` of in-game windows stayed `>= 350 Mbps` (`< 300 Mbps` only `0.41%`).
 
 Note on Steam VRLink's purple graph blips vs Virtual Desktop: inspecting `driver_vrlink.dll` and `default.vrsettings` confirms VRLink does **not** implement a Virtual Desktop-style +1-frame video jitter buffer (`CAudioJitterBuffer` exists for audio only). VRLink prioritizes minimal latency using FEC + timed UDP retransmit (`enableTimedRetry=1`), so brief 6-11 ms Wi-Fi retries trigger a single-frame `Holdoff` (`NotEncoded`) purple tick on SteamVR's graph rather than adding ~11 ms of permanent buffering latency.
 
@@ -84,13 +83,9 @@ channel 5 (5975 MHz), width: 320 MHz, center1: 6105 MHz
 tx bitrate: 4803.8 MBit/s 320MHz EHT-MCS 11 EHT-NSS 2 EHT-GI 0
 ```
 
-### Real-world `320 MHz` STA benchmark (why Valve likely stripped it)
+### Real-world `320 MHz` STA notes
 
-Inspecting WCN7850 hardware firmware counters (`ath12k` `fw_stats/pdev_stats` and `htt_stats` types `1`, `9`, `10`) after 40 minutes of live `320 MHz` VR Link streaming on ch 5 explains why `320 MHz` performed worse than `160 MHz`:
-
-- **Tested while regdom was forced to `US` (`5.0 dBm` hardware TX power, see Section 5 below):** out of `369,460` TX PPDUs tried over the air at `320 MHz`, WCN7850 firmware recorded **`flush_errs[38] = 316,069`** (`hw_paused = 316,070`, `hw_filt = 316,070`), **`TX timeout = 82,146`**, **`tx_xretry = 18,077`** (~5% of TX PPDUs), **`mpdus_ack_failed = 20,866`**, and **`Dropped due to SW retries = 351,414`**.
-- **RX stuck below 4096-QAM:** across `191k` RX PPDUs at `320 MHz`, `rx_mcs` hit `MCS 13 = 0` and `MCS 12 = 12` (peaking at `MCS 7-9`, per-chain RSSI `-47` to `-51 dBm`).
-- **Result:** stick to stock **`160 MHz` Wi-Fi 7 (`EHT`)**. `tools/experimental/test_320mhz_ram.sh` is kept strictly as a RAM-only diagnostic/research script with an automatic rollback watchdog.
+Initial `320 MHz` tests were run before discovering the post-deep-suspend `ath12k` regression (Section 6) and while `US` regdom was clamping 6 GHz output to `5.0 dBm` (Section 5). `tools/experimental/test_320mhz_ram.sh` is kept strictly as a RAM-only research script with an automatic rollback watchdog.
 
 ---
 
@@ -104,3 +99,21 @@ Forcing `iw reg set US` (or `WIRELESS_REGDOM="US"` in `/etc/conf.d/wireless-regd
 | Stock `IT` (`DFS-ETSI`) | `(5945 - 6425 @ 320), (N/A, 23)` | **`18.00 dBm`** | `37` (half-dBm) = **`18.5 dBm`** | **`70.8 mW`** |
 
 Linux's `US` `regulatory.db` entry enforces the FCC 6 GHz LPI client cap (`12 dBm`), which combined with an EU router's `DE` Transmit Power Envelope (TPE) beacons and WCN7850 firmware clamps the headset down to `5.0 dBm` (while also adding 35 upper-6 GHz channels that EU routers never transmit on). Removing the `US` override and rebooting into stock `IT` (`DFS-ETSI`) immediately raised hardware `Channel TX power` from `10` (`5.0 dBm`) to `37` (`18.5 dBm`). This is why `frame-SLO` leaves the regulatory domain untouched by default.
+
+---
+
+## 6. Post-Deep-Suspend `ath12k` Degradation (`1.0006 s` `StreamReset` / `HostRxLoss`)
+
+After `PM: suspend entry (deep)`, `mhi0` powers the WCN7850 firmware back on without unloading `ath12k` (`dmesg` logs `debugfs: 'simulate_fw_crash' already exists` and `debugfs: 'device_dp_stats' already exists`, and does not re-log `ath12k: rx reorder timeout BE=100 BK=100 VI=100 VO=40`).
+
+Across controlled tests on stock `160 MHz` Wi-Fi 7 (`18.5 dBm`, `IT`), VR Link immediately entered a degraded state after a single deep sleep, and hot-reloading ONLY `ath12k_wifi7` + `ath12k` (no router, switch, or PC change) eliminated it immediately:
+
+| Metric | Post-deep-suspend (`160 MHz`, `18.5 dBm`) | Immediately after `modprobe -r/-a ath12k_wifi7` |
+|---|---|---|
+| `StreamResets / min` | `13.14 / min` (`390` resets, locked at `1.00060 s`, `p = 5.3e-65`) | **`0.13 / min`** (`1` reset total; `0` across 7 of 8 mins) |
+| `HostRxLoss / min` | `321.2 / min` (`9,534` total) | **`0` in 8 of 9 mins** (`13.8/min` avg incl. map load) |
+| `ClientRxLoss / min` | `701.7 / min` | **`214.9 / min`** |
+| `NotDecoded / min` | `15.4 / min` | **`1.4 / min`** |
+| `Link BW >= 350 Mbps` (in-game) | `94.8%` | **`99.42%`** (`< 250 Mbps`: `0.36%`, `< 300 Mbps`: `0.41%`) |
+
+`frame-slo-resume.service` (`After=suspend.target`) automatically reloads `ath12k_wifi7` after wake so the radio always starts streaming with fresh firmware state, `rx_reorder_timeout=0,0,0,0`, and freshly spread MSI IRQs across CPUs `0-7`.

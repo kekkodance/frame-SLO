@@ -33,13 +33,20 @@ fi
 
 echo "=== Uninstalling frame-SLO ==="
 systemctl disable --now frame-slo.service >/dev/null 2>&1 || true
+systemctl disable frame-slo-resume.service >/dev/null 2>&1 || true
 
 rm -f /etc/systemd/system/frame-slo.service \
       /etc/systemd/system/multi-user.target.wants/frame-slo.service \
+      /etc/systemd/system/frame-slo-resume.service \
+      /etc/systemd/system/suspend.target.wants/frame-slo-resume.service \
+      /etc/systemd/system/hibernate.target.wants/frame-slo-resume.service \
+      /etc/systemd/system/hybrid-sleep.target.wants/frame-slo-resume.service \
+      /etc/systemd/system/suspend-then-hibernate.target.wants/frame-slo-resume.service \
       /etc/default/frame-slo \
       /etc/atomic-update.conf.d/frame-slo.conf \
       /etc/modprobe.d/ath12k.conf \
       /var/lib/frame-slo/frame-slo.sh \
+      /var/lib/frame-slo/frame-slo-resume.sh \
       /var/lib/frame-slo/uninstall.sh \
       /var/lib/frame-slo/status.sh \
       /run/frame-slo.log \

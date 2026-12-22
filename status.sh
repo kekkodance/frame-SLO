@@ -6,7 +6,8 @@ echo "DATE: $(date '+%Y-%m-%d %H:%M:%S')"
 echo "KERNEL: $(uname -r)"
 
 echo "--- SERVICE ---"
-echo "enabled=$(systemctl is-enabled frame-slo.service 2>&1 || true) active=$(systemctl is-active frame-slo.service 2>&1 || true)"
+echo "frame-slo: enabled=$(systemctl is-enabled frame-slo.service 2>&1 || true) active=$(systemctl is-active frame-slo.service 2>&1 || true)"
+echo "frame-slo-resume: enabled=$(systemctl is-enabled frame-slo-resume.service 2>&1 || true)"
 systemctl show frame-slo.service -p MainPID -p ActiveEnterTimestamp -p NRestarts --no-pager 2>&1 || true
 [ -f /etc/default/frame-slo ] && grep -v '^#' /etc/default/frame-slo | grep -v '^$' || true
 

@@ -62,10 +62,12 @@ else
     echo "Downloading frame-SLO files from ${REPO_RAW}..."
     for rel in \
         frame-slo.sh \
+        frame-slo-resume.sh \
         install.sh \
         uninstall.sh \
         status.sh \
         systemd/frame-slo.service \
+        systemd/frame-slo-resume.service \
         modprobe/ath12k.conf \
         atomic-update/frame-slo.conf; do
         curl -fsSL "${REPO_RAW}/${rel}" -o "${STAGE}/${rel}"
@@ -86,7 +88,9 @@ fi
 
 LIB=/var/lib/frame-slo
 SCRIPT="$LIB/frame-slo.sh"
+RESUME_SCRIPT="$LIB/frame-slo-resume.sh"
 UNIT=/etc/systemd/system/frame-slo.service
+RESUME_UNIT=/etc/systemd/system/frame-slo-resume.service
 ENV_FILE=/etc/default/frame-slo
 KEEP=/etc/atomic-update.conf.d/frame-slo.conf
 MODPROBE=/etc/modprobe.d/ath12k.conf
@@ -113,6 +117,7 @@ if [ -n "$REGDOM_OPT" ]; then
 # frame-SLO runtime configuration
 ROUTER_TEARDOWN_WLANAP=1
 DONGLE_SUPPRESS_WLAN0=1
+RELOAD_ATH12K_ON_RESUME=1
 REGDOM_TARGET="${REGDOM_OPT}"
 EOF
     if [ -f /etc/conf.d/wireless-regdom ]; then
@@ -128,10 +133,15 @@ elif [ ! -f "$ENV_FILE" ]; then
 # frame-SLO runtime configuration
 ROUTER_TEARDOWN_WLANAP=1
 DONGLE_SUPPRESS_WLAN0=1
+RELOAD_ATH12K_ON_RESUME=1
 # Optional: set a 2-letter country code (e.g. "US") to enforce regulatory domain.
 # Leave empty to keep your system/router regulatory domain untouched.
 REGDOM_TARGET=""
 EOF
+else
+    if ! grep -Eq '^[[:space:]]*RELOAD_ATH12K_ON_RESUME=' "$ENV_FILE"; then
+        printf '\nRELOAD_ATH12K_ON_RESUME=1\n' >> "$ENV_FILE"
+    fi
 fi
 chmod 0644 "$ENV_FILE"
 chown root:root "$ENV_FILE"
@@ -139,12 +149,16 @@ chown root:root "$ENV_FILE"
 echo "--- Installing atomic-update keep drop-in ---"
 install -m 0644 -o root -g root "$SRC/atomic-update/frame-slo.conf" "$KEEP"
 
-echo "--- Installing frame-slo scripts and systemd unit ---"
+echo "--- Installing frame-slo scripts and systemd units ---"
 tmp_script=$(mktemp "$LIB/.frame-slo.sh.XXXXXX")
 cp -- "$SRC/frame-slo.sh" "$tmp_script"
 chmod 0755 "$tmp_script"
 chown root:root "$tmp_script"
 mv -f -- "$tmp_script" "$SCRIPT"
+
+if [ -f "$SRC/frame-slo-resume.sh" ]; then
+    install -m 0755 -o root -g root "$SRC/frame-slo-resume.sh" "$RESUME_SCRIPT"
+fi
 
 [ -f "$SRC/uninstall.sh" ] && install -m 0755 -o root -g root "$SRC/uninstall.sh" "$LIB/uninstall.sh"
 [ -f "$SRC/status.sh" ] && install -m 0755 -o root -g root "$SRC/status.sh" "$LIB/status.sh"
@@ -154,6 +168,10 @@ cp -- "$SRC/systemd/frame-slo.service" "$tmp_unit"
 chmod 0644 "$tmp_unit"
 chown root:root "$tmp_unit"
 mv -f -- "$tmp_unit" "$UNIT"
+
+if [ -f "$SRC/systemd/frame-slo-resume.service" ]; then
+    install -m 0644 -o root -g root "$SRC/systemd/frame-slo-resume.service" "$RESUME_UNIT"
+fi
 
 echo "--- Retiring legacy watchers (if present) ---"
 for old in frame-wifi-fix.service steam-frame-regdom-watch.service wlan0-stream-watch.service; do
@@ -171,11 +189,15 @@ rm -rf /var/lib/frame-wifi-fix
 
 systemctl daemon-reload
 systemctl enable frame-slo.service >/dev/null
+if [ -f "$RESUME_UNIT" ]; then
+    systemctl enable frame-slo-resume.service >/dev/null
+fi
 systemctl restart frame-slo.service
 
 sleep 2
 echo "--- Verification ---"
 echo "frame-slo enabled=$(systemctl is-enabled frame-slo.service 2>&1 || true) active=$(systemctl is-active frame-slo.service 2>&1 || true)"
+echo "frame-slo-resume enabled=$(systemctl is-enabled frame-slo-resume.service 2>&1 || true)"
 tail -n 6 /run/frame-slo.log 2>/dev/null || true
 
 if [ "$NEEDS_REBOOT" -eq 1 ]; then
