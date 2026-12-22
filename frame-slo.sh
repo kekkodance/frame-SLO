@@ -201,6 +201,7 @@ repair_regdom() {
 
 wlan0_suppressed=0
 wlanap_suppressed=0
+scans_blocked_by_us=0
 saved_ap_ssid=""
 saved_ap_pass=""
 
@@ -249,11 +250,30 @@ save_softap_creds() {
     fi
 }
 
+enforce_scan_block() {
+    [ -w "$BLOCK_SCANS_PARAM" ] || return 0
+    if [ "$(cat "$BLOCK_SCANS_PARAM" 2>/dev/null || echo 0)" = "0" ]; then
+        printf '6' > "$BLOCK_SCANS_PARAM" 2>/dev/null || true
+        scans_blocked_by_us=1
+        log "router stream active -> set cfg80211_block_scans=6"
+    fi
+}
+
+release_scan_block() {
+    [ "$scans_blocked_by_us" -ne 1 ] && return 0
+    if [ -w "$BLOCK_SCANS_PARAM" ]; then
+        printf '0' > "$BLOCK_SCANS_PARAM" 2>/dev/null || true
+    fi
+    scans_blocked_by_us=0
+}
+
 suppress_wlanap() {
     [ "$ROUTER_TEARDOWN_WLANAP" -ne 1 ] && return 0
     [ "$wlanap_suppressed" -eq 1 ] && return 0
     # Safety: never tear down wlanap unless wlan0 is actually connected.
     [ "$(state_of)" != "connected" ] && return 0
+    # Avoid polling softapcmd IPC every 2 s when no wlanap interface exists.
+    [ -d /sys/class/net/wlanap ] || return 0
     softap_is_running || return 0
 
     save_softap_creds
@@ -265,12 +285,8 @@ suppress_wlanap() {
         wlanap_suppressed=1
         log "router stream active on wlan0 -> softapcmd teardown (saved ssid=${saved_ap_ssid})"
         sleep 1
-        # Keep 6 GHz scan blocking active if teardown cleared it while still streaming.
-        if is_streaming && [ "$(state_of)" = "connected" ] && [ -w "$BLOCK_SCANS_PARAM" ]; then
-            if [ "$(cat "$BLOCK_SCANS_PARAM" 2>/dev/null || echo 0)" = "0" ]; then
-                printf '6' > "$BLOCK_SCANS_PARAM" 2>/dev/null || true
-                log "router stream active -> restored cfg80211_block_scans=6"
-            fi
+        if is_streaming && [ "$(state_of)" = "connected" ]; then
+            enforce_scan_block
         fi
     fi
 }
@@ -313,6 +329,7 @@ cleaned=0
 cleanup() {
     [ "$cleaned" -eq 1 ] && return 0
     cleaned=1
+    release_scan_block
     restore_wlan0 "service stopping"
     restore_wlanap "service stopping"
 }
@@ -384,11 +401,15 @@ while :; do
         elif [ "$active_mode" = "router" ]; then
             if [ "$(state_of)" = "connected" ]; then
                 w0_lost_ticks=0
-                iw dev wlan0 set power_save off >/dev/null 2>&1 || true
+                if iw dev wlan0 get power_save 2>/dev/null | grep -qi ': on'; then
+                    iw dev wlan0 set power_save off >/dev/null 2>&1 || true
+                fi
                 suppress_wlanap
+                enforce_scan_block
             else
                 w0_lost_ticks=$((w0_lost_ticks + 1))
                 if [ "$w0_lost_ticks" -ge 3 ]; then
+                    release_scan_block
                     restore_wlanap "wlan0 disconnected during router mode"
                     active_mode="none"
                 fi
@@ -398,6 +419,7 @@ while :; do
         w0_lost_ticks=0
         idle_ticks=$((idle_ticks + 1))
         if [ "$idle_ticks" -ge 3 ]; then
+            release_scan_block
             if [ "$wlan0_suppressed" -eq 1 ]; then
                 restore_wlan0 "vrlink inactive"
             fi
