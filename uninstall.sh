@@ -10,7 +10,9 @@ REPO_RAW="${FRAME_SLO_RAW_URL:-https://raw.githubusercontent.com/kekkodance/fram
 
 TMP_U=""
 cleanup_tmp() {
-    [ -n "${FRAME_SLO_CLEANUP_FILE:-}" ] && rm -f "$FRAME_SLO_CLEANUP_FILE"
+    if [ -n "$TMP_U" ]; then rm -f "$TMP_U"; fi
+    if [ -n "${FRAME_SLO_CLEANUP_FILE:-}" ]; then rm -f "$FRAME_SLO_CLEANUP_FILE"; fi
+    return 0
 }
 trap cleanup_tmp EXIT
 

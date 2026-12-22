@@ -48,8 +48,9 @@ fi
 
 STAGE=""
 cleanup_stage() {
-    [ -n "$STAGE" ] && rm -rf "$STAGE"
-    [ -n "${FRAME_SLO_CLEANUP_DIR:-}" ] && rm -rf "$FRAME_SLO_CLEANUP_DIR"
+    if [ -n "$STAGE" ]; then rm -rf "$STAGE"; fi
+    if [ -n "${FRAME_SLO_CLEANUP_DIR:-}" ]; then rm -rf "$FRAME_SLO_CLEANUP_DIR"; fi
+    return 0
 }
 trap cleanup_stage EXIT
 
@@ -98,7 +99,6 @@ if [ "$INSTALL_ATH12K" -eq 1 ]; then
     echo "--- Installing ath12k rx_reorder_timeout override ---"
     if ! cmp -s "$SRC/modprobe/ath12k.conf" "$MODPROBE" 2>/dev/null; then
         install -m 0644 -o root -g root "$SRC/modprobe/ath12k.conf" "$MODPROBE"
-        NEEDS_REBOOT=1
     fi
     runtime_reorder=$(cat /sys/module/ath12k/parameters/rx_reorder_timeout 2>/dev/null || echo unknown)
     echo "runtime rx_reorder_timeout=${runtime_reorder}"
@@ -167,6 +167,7 @@ rm -f /etc/systemd/system/frame-wifi-fix.service \
       /etc/systemd/system/steam-frame-regdom-watch.service \
       /etc/systemd/system/multi-user.target.wants/steam-frame-regdom-watch.service \
       /run/wlan0-stream-watch.sh /run/wlan0-stream-watch.log
+rm -rf /var/lib/frame-wifi-fix
 
 systemctl daemon-reload
 systemctl enable frame-slo.service >/dev/null
