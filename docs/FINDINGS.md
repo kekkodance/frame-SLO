@@ -83,9 +83,19 @@ channel 5 (5975 MHz), width: 320 MHz, center1: 6105 MHz
 tx bitrate: 4803.8 MBit/s 320MHz EHT-MCS 11 EHT-NSS 2 EHT-GI 0
 ```
 
-### Real-world `320 MHz` STA notes
+### Clean `320 MHz` vs `160 MHz` STA benchmark (`18.5 dBm`, fresh `ath12k`)
 
-Initial `320 MHz` tests were run before discovering the post-deep-suspend `ath12k` regression (Section 6) and while `US` regdom was clamping 6 GHz output to `5.0 dBm` (Section 5). `tools/experimental/test_320mhz_ram.sh` is kept strictly as a RAM-only research script with an automatic rollback watchdog.
+Tested in a 22-minute VR Link run (`250 Mbps` CBR, `90 Hz`) at full `18.5 dBm` hardware TX power (`country IT`, `-25 dBm` signal) immediately after a fresh `ath12k` load (no deep suspend). Even under ideal conditions, stock **`160 MHz` Wi-Fi 7 (`EHT`)** outperformed `320 MHz`:
+
+| Metric | Clean `160 MHz` Wi-Fi 7 (`18.5 dBm`) | Clean `320 MHz` Wi-Fi 7 (`18.5 dBm`) |
+|---|---|---|
+| `StreamResets / min` | **`0.13-0.20 / min`** | `0.41 / min` (`9` in 22 min) |
+| `Bad link / min` (in-game) | **`2.4-3.2 / min`** | `7.11 / min` (`157` in 22 min) |
+| `Link BW < 250 Mbps` / `< 300 Mbps` | **`0.36%`** / **`0.41%`** (`99.42% >= 350 Mbps`) | `2.11%` / `2.30%` (`97.51% >= 350 Mbps`) |
+| WCN7850 `htt_stats` `tx_mcs` / `rx_mcs` | **`MCS 9-11`** (`17k` TX / `7k` RX MCS 12+) | **`MCS 4-7`** (`0` RX MCS 12/13, `94k` TX drops to `NSS=1`) |
+| `tx_xretry` rate | `5.5%` | `6.7%` (`52,953 / 787,551`) |
+
+On `320 MHz`, WCN7850 modulation dropped down to `MCS 4-7` (and fell back to single-stream `NSS=1` ~12% of the time), producing 2.5x more `Bad link` events and 6x more `< 250 Mbps` dips than `160 MHz` holding `MCS 9-11` in 2x2. Stick to stock **`160 MHz` Wi-Fi 7 (`EHT`)**; `tools/experimental/test_320mhz_ram.sh` is kept strictly as a RAM-only research script with an automatic rollback watchdog.
 
 ---
 
