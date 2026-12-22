@@ -8,7 +8,7 @@
 Enforces **Single Link Operation** on Valve Steam Frame's shared Qualcomm WCN7850 (`ath12k`) radio so your home 6 GHz router and the Valve wireless USB dongle never fight each other during VR Link streaming.
 
 - **Automatic mutual exclusion**: detects whichever interface VR Link is streaming over and temporarily silences the idle one (`wlanap` off during router streaming, `wlan0` unmanaged during dongle streaming)
-- **Fixes premature packet drops**: overrides stock `rx_reorder_timeout=2,2,2,2` back to upstream `ath12k` defaults (`100/100/100/40 ms`, SteamOS#2952)
+- **Fixes premature packet drops**: overrides stock `rx_reorder_timeout=2,2,2,2` back to upstream `ath12k` defaults (`100/100/100/40 ms`, [SteamOS#2952](https://github.com/ValveSoftware/SteamOS/issues/2952))
 - **Automatic restore**: restores both `wlan0` and `wlanap` (with its original credentials) when VR Link exits, drops, or the service stops
 - **Survives SteamOS updates**: installs a `/etc/atomic-update.conf.d/` keep drop-in and stores scripts on persistent `/var`
 
