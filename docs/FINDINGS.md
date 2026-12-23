@@ -127,3 +127,50 @@ Across controlled tests on stock `160 MHz` Wi-Fi 7 (`18.5 dBm`, `IT`), VR Link i
 | `Link BW >= 350 Mbps` (in-game) | `94.8%` | **`99.42%`** (`< 250 Mbps`: `0.36%`, `< 300 Mbps`: `0.41%`) |
 
 `frame-slo-resume.service` (`After=suspend.target`) automatically reloads `ath12k_wifi7` after wake so the radio always starts streaming with fresh firmware state, `rx_reorder_timeout=0,0,0,0`, and freshly spread MSI IRQs across CPUs `0-7`.
+
+> [!NOTE]
+> The `1.00060 s` period above matches the SteamVR Link UberLink MTU-probe timer described in §7 (`1.000592 s` on the PC). The post-suspend state most likely made each probe-induced stall much worse rather than being an independent `1 s` source. The reload measurably helped, but the periodicity itself comes from `vrlink`.
+
+---
+
+## 7. SteamVR Link UberLink MTU-Probe Stalls (`~1.000 s` clock)
+
+After every other fix, router Wi-Fi sessions still showed `~2` short stalls per minute (`SVLFEC: substantive retry` bursts in the headset's `vrlink.txt`, `15–40 ms`, `200–550` downlink packets lost, `CAudioJitterBuffer fade out` at the same moment).
+
+**Two independent periodic clocks.** Every stall in a `72 min` (Dec 22) and a `45 min` (Dec 23) session fell on one of two clocks:
+
+| Clock | Period | Phase resets when | Lives in |
+|---|---|---|---|
+| A | `1.000592 s` | only when PC `vrserver.exe` restarts (survived a headset cold reboot and an `ath12k` reload with no phase change) | PC `driver_vrlink.dll` |
+| B | `1.000466 s` | every time headset `vrlink` restarts | headset `vrlink` |
+
+**What the clocks are.** `SVLDataLinkUber`'s `1,000,000 µs` maintenance tick (headset `vrlink` `0x4dd08`; it resets `last = now`, hence the `+0.47–0.59 ms/s` drift) sends one MTU probe per link per second on UDP `10400`: `33 4c 9b 45 | 02 00 00 00 | 01 00 00 00 | zero padding`. The size cycles through a table at `.rodata 0x1c3018`: **`12, 1376, 2212, 3152` bytes**. The receiver echoes the full datagram back with mode `2` (`0x48b68`). The sockets do not set `IP_PMTUDISC_DO`, so on a `1500`-MTU path the `2212` and `3152 B` probes (and their echoes) go out as 2–3 IPv4 fragments.
+
+**Correlation.** Taking each clock's tick index `k mod 4`, stalls landed on only 2 consecutive residues out of 4 in every session (e.g. Clock A `{0: 0, 1: 22, 2: 33, 3: 0}`, Clock B `{0: 0, 1: 0, 2: 13, 3: 17}`), i.e. on the two fragmenting sizes and never on `12` or `1376 B`.
+
+**Reproduction (synthetic, no SteamVR running).** One extra datagram inserted at position `100` of a `240 × 1400 B` PC → headset burst, same 5-tuple:
+
+| Inserted datagram | Burst span at headset |
+|---|---|
+| none | `1.90 ms` |
+| `1472 B` (exactly fits 1500 MTU) | `3.09 ms` |
+| `1473 B` (1 byte over → 2 fragments) | **`24.39 ms`** |
+| `2212 B` | **`23.04 ms`** |
+| `3152 B` | **`23.88 ms`** |
+| `2212 B` on a *different* UDP port | `< 10.8 ms` |
+| `2212 B` headset → PC direction | `1.54 ms` |
+
+A `tcpdump` on headset `wlan0` shows packets `0–99` arriving within `0.8 ms`, then the next `~20` packets each arriving `1.0–2.4 ms` apart, then the rest at full speed. The PC finishes sending the whole burst in `1.0–1.6 ms`, so the delay is added after the PC NIC. The direction and 5-tuple dependence point at the AP's per-flow forwarding path (e.g. a flow-acceleration cache falling back to a slow path on fragments) on the tested TP-Link Archer BE550, but this has **not** been confirmed inside the router.
+
+**Fix and result.** Headset: drop outgoing probe *requests* on `wlan0` (`frame_slo_mtuprobe`). PC: `"disableUberLink": true` (plain `SVLDataLinkUDP`, which sends no probes; confirmed by the filter's echo-side counter staying at `0`). One `15.2 min` session vs. a `14.0 min` session earlier the same day (same PC, router, game type):
+
+| Metric | Before | After |
+|---|---:|---:|
+| `SVLFEC: substantive retry` bursts | `32` | `0` |
+| `NotReceived` / `NotDecoded` frames | `9` / `12` | `0` / `0` |
+| `AudioClientDrop` | `29` | `0` |
+| `StreamReset` + `ClientResetRequest` | `3` | `0` |
+| `NetworkSlow` frames | `18.5/min` | `5.0/min` |
+| Probe requests dropped by the filter | – | `988` |
+
+This is one before/after pair, not a controlled A/B series, and `HostRxLoss`/`ClientRxLoss` are not compared because they may be UberLink-only counters.

@@ -24,9 +24,15 @@
 #   3) Marks outbound SteamVR Link UDP port 10400 packets with DSCP CS5 (40,
 #      tos 0xa0 -> WMM AC_VI) via nftables so uplink tracking/ACK packets avoid
 #      AC_BE retry backoff stalls (CWmax=1023 vs AC_VI CWmax=15).
-#   4) Optionally enforces a target regulatory domain (REGDOM_TARGET in
+#   4) Drops the headset's own SteamVR Link UberLink MTU-probe requests on
+#      wlan0 (UDP 10400, magic 0x459b4c33 type 2 mode 1). vrlink sends one per
+#      second cycling 12/1376/2212/3152 B; the PC echoes the 2212/3152 B ones
+#      back as IPv4 fragments in the middle of the video burst, which stalls
+#      the downlink ~20-25 ms. Skipped when wlan0 MTU >= 3180 (probes would not
+#      fragment) and never applied to wlanap (dongle link).
+#   5) Optionally enforces a target regulatory domain (REGDOM_TARGET in
 #      /etc/default/frame-slo, disabled by default).
-#   5) Always restores interfaces, PCIe ASPM, and nftables QoS when streaming
+#   6) Always restores interfaces, PCIe ASPM, and nftables tables when streaming
 #      stops, if the active link drops, or when this service stops.
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -50,6 +56,10 @@ ASPM_KNOBS="l0s_aspm l1_aspm l1_1_aspm l1_2_aspm l1_1_pcipm l1_2_pcipm"
 # Tag outbound SteamVR Link UDP port 10400 packets as DSCP CS5 (40 / WMM AC_VI) via nftables
 TAG_VRLINK_UPLINK_QOS="${TAG_VRLINK_UPLINK_QOS:-1}"
 NFT_QOS_TABLE="frame_slo_qos"
+# Drop headset-originated UberLink MTU-probe requests on wlan0 (see header item 4)
+DROP_VRLINK_MTU_PROBE="${DROP_VRLINK_MTU_PROBE:-1}"
+NFT_PROBE_TABLE="frame_slo_mtuprobe"
+PROBE_MTU_LIMIT=3180   # largest probe (3152 B payload) + 28 B IPv4/UDP headers
 
 : > "$LOG" 2>/dev/null || true
 
@@ -237,6 +247,7 @@ scans_blocked_by_us=0
 aspm_disabled_by_us=0
 declare -A aspm_orig_vals=()
 qos_installed_by_us=0
+probe_filter_installed_by_us=0
 saved_ap_ssid=""
 saved_ap_pass=""
 
@@ -267,6 +278,48 @@ disable_vrlink_qos() {
         nft delete table inet "$NFT_QOS_TABLE" >/dev/null 2>&1 || true
     fi
     qos_installed_by_us=0
+}
+
+# Match: wlan0 egress, UDP dport 10400, payload bytes 0-11 = 33 4c 9b 45 | 02 00 00 00 | 01 00 00 00
+# (MTU-probe request). Echo replies (mode 2) and all other vrlink traffic are untouched.
+enable_vrlink_probe_filter() {
+    nft delete table inet "$NFT_PROBE_TABLE" >/dev/null 2>&1 || true
+    if nft -f - <<EOF >/dev/null 2>&1
+table inet ${NFT_PROBE_TABLE} {
+    chain output {
+        type filter hook output priority -10; policy accept;
+        oifname "wlan0" udp dport 10400 @th,64,64 0x334c9b4502000000 @th,128,32 0x01000000 counter drop
+    }
+}
+EOF
+    then
+        probe_filter_installed_by_us=1
+        log "enabled SteamVR Link MTU-probe filter on wlan0 (nftables inet ${NFT_PROBE_TABLE}, wlan0 mtu=$1)"
+    else
+        log "WARNING: failed to install nftables SteamVR Link MTU-probe filter"
+    fi
+}
+
+disable_vrlink_probe_filter() {
+    [ "$probe_filter_installed_by_us" -ne 1 ] && return 0
+    if command -v nft >/dev/null 2>&1; then
+        nft delete table inet "$NFT_PROBE_TABLE" >/dev/null 2>&1 || true
+    fi
+    probe_filter_installed_by_us=0
+    log "$1 -> removed SteamVR Link MTU-probe filter"
+}
+
+sync_vrlink_probe_filter() {
+    [ "$DROP_VRLINK_MTU_PROBE" -ne 1 ] && return 0
+    command -v nft >/dev/null 2>&1 || return 0
+    local mtu
+    mtu=$(read_u64 /sys/class/net/wlan0/mtu)
+    # mtu=0 means wlan0 is absent right now: keep the (inert) rule so it is ready when wlan0 returns.
+    if [ "$mtu" -ge "$PROBE_MTU_LIMIT" ]; then
+        disable_vrlink_probe_filter "wlan0 mtu=${mtu} (probes do not fragment)"
+    elif [ "$probe_filter_installed_by_us" -eq 0 ]; then
+        enable_vrlink_probe_filter "$mtu"
+    fi
 }
 
 disable_pcie_aspm() {
@@ -444,6 +497,7 @@ cleanup() {
     [ "$cleaned" -eq 1 ] && return 0
     cleaned=1
     disable_vrlink_qos
+    disable_vrlink_probe_filter "service stopping"
     restore_pcie_aspm "service stopping"
     release_scan_block
     restore_wlan0 "service stopping"
@@ -454,7 +508,7 @@ trap 'exit 0' TERM INT
 
 stream_label=no
 is_streaming && stream_label=yes
-log "frame-SLO started stream=${stream_label} wlan0=$(state_of) regdom_target=${REGDOM_TARGET:-none} router_teardown_wlanap=${ROUTER_TEARDOWN_WLANAP} dongle_suppress_wlan0=${DONGLE_SUPPRESS_WLAN0} disable_aspm=${DISABLE_ASPM_ON_STREAM} vrlink_uplink_qos=${TAG_VRLINK_UPLINK_QOS}"
+log "frame-SLO started stream=${stream_label} wlan0=$(state_of) regdom_target=${REGDOM_TARGET:-none} router_teardown_wlanap=${ROUTER_TEARDOWN_WLANAP} dongle_suppress_wlan0=${DONGLE_SUPPRESS_WLAN0} disable_aspm=${DISABLE_ASPM_ON_STREAM} vrlink_uplink_qos=${TAG_VRLINK_UPLINK_QOS} drop_vrlink_mtu_probe=${DROP_VRLINK_MTU_PROBE}"
 
 # Wait for wireless phy on cold boot (dynamic phy name, survives module reloads).
 for ((i = 0; i < 30; i++)); do
@@ -464,6 +518,7 @@ done
 
 repair_regdom
 enable_vrlink_qos
+sync_vrlink_probe_filter
 
 prev_ap_rx=$(read_u64 /sys/class/net/wlanap/statistics/rx_bytes)
 prev_ap_tx=$(read_u64 /sys/class/net/wlanap/statistics/tx_bytes)
@@ -482,6 +537,7 @@ while :; do
 
     if (( tick % 5 == 0 )); then
         repair_regdom
+        sync_vrlink_probe_filter
     fi
 
     ap_rx=$(read_u64 /sys/class/net/wlanap/statistics/rx_bytes)

@@ -34,8 +34,15 @@ if [ "$(id -u)" -eq 0 ] && command -v nft >/dev/null 2>&1; then
     else
         echo "vrlink_uplink_qos=inactive"
     fi
+    probe_counter=$(nft list table inet frame_slo_mtuprobe 2>/dev/null | grep -o 'counter packets [0-9]*' | awk '{print $3}')
+    if [ -n "$probe_counter" ]; then
+        echo "vrlink_mtu_probe_filter=active (wlan0, dropped ${probe_counter} probe requests since start)"
+    else
+        echo "vrlink_mtu_probe_filter=inactive"
+    fi
 elif grep -q 'enabled SteamVR Link uplink QoS' /run/frame-slo.log 2>/dev/null; then
     echo "vrlink_uplink_qos=active (per /run/frame-slo.log; run as root to query nft)"
+    grep -q 'enabled SteamVR Link MTU-probe filter' /run/frame-slo.log 2>/dev/null && echo "vrlink_mtu_probe_filter=active (per /run/frame-slo.log)"
 else
     echo "vrlink_uplink_qos=unknown (run as root to query nft)"
 fi
