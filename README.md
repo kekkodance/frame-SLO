@@ -8,6 +8,8 @@
 Enforces **Single Link Operation** on Valve Steam Frame's shared Qualcomm WCN7850 (`ath12k`) radio so your home 6 GHz router and the Valve wireless USB dongle never fight each other during VR Link streaming.
 
 - **Automatic mutual exclusion**: detects whichever interface VR Link is streaming over and temporarily silences the idle one (`wlanap` off during router streaming, `wlan0` unmanaged during dongle streaming)
+- **Eliminates PCIe ASPM tail-packet freezes (zero idle drain)**: disables WCN7850 PCIe ASPM (`L0s`/`L1`/`L1.1`/`L1.2`) automatically while VR Link, Virtual Desktop, ALVR, WiVRn, Moonlight, or any sustained Wi-Fi stream (`>= 4 Mbps`) is active, eliminating `8–15 ms` frame-tail stalls while restoring ASPM after 10 s idle so standby battery life is untouched
+- **Tags SteamVR Link uplink as WMM `AC_VI`**: marks outbound SteamVR Link UDP port `10400` packets with `DSCP CS5` (`40` / `tos 0xa0`) via `nftables`, eliminating `10–19 ms` `AC_BE` uplink retry backoff stalls (`CWmax=1023` vs `AC_VI` `CWmax=15`)
 - **Fixes premature packet drops**: overrides stock `rx_reorder_timeout=2,2,2,2` back to upstream `ath12k` defaults (`100/100/100/40 ms`, [SteamOS#2952](https://github.com/ValveSoftware/SteamOS/issues/2952))
 - **Fixes post-sleep Wi-Fi degradation**: reloads `ath12k_wifi7` after deep suspend so WCN7850 firmware, `rx_reorder_timeout`, and MSI IRQs come back fresh instead of hitting periodic `1.0006 s` `StreamReset` / `HostRxLoss` bursts
 - **Automatic restore**: restores both `wlan0` and `wlanap` (with its original credentials) when VR Link exits, drops, or the service stops
@@ -45,7 +47,9 @@ Check live status anytime from Konsole:
    - Detects active VR Link transport via live `ESTAB` kernel UDP sockets (`ss -unap` on `vrlinkrunthread`), with `run_vrlink.sh` route and traffic fallbacks so low-bitrate menus never flap.
    - **Router mode (`wlan0`):** enforces `power_save off`, saves `wlanap`'s live SSID/password, runs `softapcmd teardown` to eliminate 5/6 GHz MCC time-slicing, and keeps `cfg80211_block_scans=6` active.
    - **Dongle mode (`wlanap`):** disconnects and unmanages `wlan0` (`nmcli device set wlan0 managed no`) to eliminate NetworkManager background scans on the shared `phy`.
-   - Dynamically detects the active `phy#N` (safe across driver reloads) and restores both interfaces on session end or service stop.
+   - **On-demand Wi-Fi PCIe ASPM:** disables `l0s_aspm`, `l1_aspm`, `l1_1_aspm`, `l1_2_aspm`, `l1_1_pcipm`, and `l1_2_pcipm` on the WCN7850 PCIe device whenever VR Link, another VR/game streamer (Virtual Desktop, ALVR, WiVRn, Moonlight), or sustained Wi-Fi traffic (`>= 4 Mbps`) is active, and restores them 10 s after traffic goes idle (`DISABLE_ASPM_ON_STREAM=1` in `/etc/default/frame-slo`; set `2` for always-off or `0` to disable).
+   - **SteamVR Link uplink QoS:** installs a lightweight `nftables` `mangle` rule (`table inet frame_slo_qos`) tagging outbound UDP port `10400` on `wlan0`/`wlanap` as `DSCP CS5` (`AC_VI`, configurable via `TAG_VRLINK_UPLINK_QOS=1`), and removes the table cleanly on service stop/uninstall.
+   - Dynamically detects the active `phy#N` (safe across driver reloads) and restores interfaces and PCIe ASPM on session end or service stop.
 
 2. **[frame-slo-resume.sh](frame-slo-resume.sh)** + **[systemd/frame-slo-resume.service](systemd/frame-slo-resume.service)**
    - Triggered automatically after `suspend.target` (configurable via `RELOAD_ATH12K_ON_RESUME=1` in `/etc/default/frame-slo`).

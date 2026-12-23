@@ -17,6 +17,28 @@ tail -n 12 /run/frame-slo.log 2>/dev/null || echo "(no /run/frame-slo.log)"
 echo "--- DRIVER PARAMETERS ---"
 echo "rx_reorder_timeout=$(cat /sys/module/ath12k/parameters/rx_reorder_timeout 2>/dev/null || echo unavailable)"
 echo "cfg80211_block_scans=$(cat /sys/module/cfg80211/parameters/cfg80211_block_scans 2>/dev/null || echo unavailable)"
+echo "pcie_aspm_policy=$(cat /sys/module/pcie_aspm/parameters/policy 2>/dev/null || echo unavailable)"
+for d in /sys/class/net/wlan0/device/link /sys/class/net/wlanap/device/link /sys/class/ieee80211/*/device/link; do
+    if [ -d "$d" ] && [ -e "$d/l1_aspm" ]; then
+        printf 'wifi_pcie_aspm:'
+        for k in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm l1_1_pcipm l1_2_pcipm; do
+            [ -r "$d/$k" ] && printf ' %s=%s' "$k" "$(cat "$d/$k" 2>/dev/null)"
+        done
+        printf '\n'
+        break
+    fi
+done
+if [ "$(id -u)" -eq 0 ] && command -v nft >/dev/null 2>&1; then
+    if nft list table inet frame_slo_qos >/dev/null 2>&1; then
+        echo "vrlink_uplink_qos=active (nftables inet frame_slo_qos: UDP 10400 -> DSCP CS5 / AC_VI)"
+    else
+        echo "vrlink_uplink_qos=inactive"
+    fi
+elif grep -q 'enabled SteamVR Link uplink QoS' /run/frame-slo.log 2>/dev/null; then
+    echo "vrlink_uplink_qos=active (per /run/frame-slo.log; run as root to query nft)"
+else
+    echo "vrlink_uplink_qos=unknown (run as root to query nft)"
+fi
 [ -f /etc/modprobe.d/ath12k.conf ] && cat /etc/modprobe.d/ath12k.conf || echo "(no /etc/modprobe.d/ath12k.conf)"
 
 echo "--- REGULATORY DOMAIN ---"

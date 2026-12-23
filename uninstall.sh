@@ -55,7 +55,16 @@ rmdir /var/lib/frame-slo 2>/dev/null || true
 
 systemctl daemon-reload
 
-# Make sure wlan0 is managed and softapmanager is running.
+# Make sure wlan0 is managed, softapmanager is running, nft QoS is removed, and Wi-Fi PCIe ASPM is restored.
+command -v nft >/dev/null 2>&1 && nft delete table inet frame_slo_qos >/dev/null 2>&1 || true
+for d in /sys/class/net/wlan0/device/link /sys/class/net/wlanap/device/link /sys/class/ieee80211/*/device/link; do
+    if [ -d "$d" ] && [ -e "$d/l1_aspm" ]; then
+        for k in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm l1_1_pcipm l1_2_pcipm; do
+            [ -w "$d/$k" ] && printf '1' > "$d/$k" 2>/dev/null || true
+        done
+        break
+    fi
+done
 nmcli device set wlan0 managed yes >/dev/null 2>&1 || true
 systemctl restart softapmanager >/dev/null 2>&1 || true
 

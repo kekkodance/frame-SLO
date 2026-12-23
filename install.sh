@@ -118,6 +118,8 @@ if [ -n "$REGDOM_OPT" ]; then
 ROUTER_TEARDOWN_WLANAP=1
 DONGLE_SUPPRESS_WLAN0=1
 RELOAD_ATH12K_ON_RESUME=1
+DISABLE_ASPM_ON_STREAM=1
+TAG_VRLINK_UPLINK_QOS=1
 REGDOM_TARGET="${REGDOM_OPT}"
 EOF
     if [ -f /etc/conf.d/wireless-regdom ]; then
@@ -134,6 +136,8 @@ elif [ ! -f "$ENV_FILE" ]; then
 ROUTER_TEARDOWN_WLANAP=1
 DONGLE_SUPPRESS_WLAN0=1
 RELOAD_ATH12K_ON_RESUME=1
+DISABLE_ASPM_ON_STREAM=1
+TAG_VRLINK_UPLINK_QOS=1
 # Optional: set a 2-letter country code (e.g. "US") to enforce regulatory domain.
 # Leave empty to keep your system/router regulatory domain untouched.
 REGDOM_TARGET=""
@@ -141,6 +145,12 @@ EOF
 else
     if ! grep -Eq '^[[:space:]]*RELOAD_ATH12K_ON_RESUME=' "$ENV_FILE"; then
         printf '\nRELOAD_ATH12K_ON_RESUME=1\n' >> "$ENV_FILE"
+    fi
+    if ! grep -Eq '^[[:space:]]*DISABLE_ASPM_ON_STREAM=' "$ENV_FILE"; then
+        printf '\nDISABLE_ASPM_ON_STREAM=1\n' >> "$ENV_FILE"
+    fi
+    if ! grep -Eq '^[[:space:]]*TAG_VRLINK_UPLINK_QOS=' "$ENV_FILE"; then
+        printf '\nTAG_VRLINK_UPLINK_QOS=1\n' >> "$ENV_FILE"
     fi
 fi
 chmod 0644 "$ENV_FILE"

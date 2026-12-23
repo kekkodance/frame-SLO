@@ -16,10 +16,18 @@
 #        saving its exact SSID/password) to eliminate 5/6 GHz MCC.
 #      - Dongle stream (wlanap): disconnects and unmanages wlan0 to stop
 #        NetworkManager scans and MCC on the shared phy.
-#   2) Optionally enforces a target regulatory domain (REGDOM_TARGET in
+#   2) Disables PCIe ASPM (L0s/L1/L1.1/L1.2) on the WCN7850 Wi-Fi card while
+#      any VR/game stream or sustained Wi-Fi traffic (>= 4 Mbps) is active
+#      (works for SteamVR Link, Virtual Desktop, ALVR, WiVRn, Moonlight, etc.)
+#      to eliminate 8-15 ms tail-packet RX freezes, then restores ASPM after
+#      10 s of idle so standby battery life is untouched.
+#   3) Marks outbound SteamVR Link UDP port 10400 packets with DSCP CS5 (40,
+#      tos 0xa0 -> WMM AC_VI) via nftables so uplink tracking/ACK packets avoid
+#      AC_BE retry backoff stalls (CWmax=1023 vs AC_VI CWmax=15).
+#   4) Optionally enforces a target regulatory domain (REGDOM_TARGET in
 #      /etc/default/frame-slo, disabled by default).
-#   3) Always restores both interfaces when VR Link stops, if the
-#      active link drops, or when this service stops.
+#   5) Always restores interfaces, PCIe ASPM, and nftables QoS when streaming
+#      stops, if the active link drops, or when this service stops.
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
@@ -34,6 +42,14 @@ ROUTER_TEARDOWN_WLANAP="${ROUTER_TEARDOWN_WLANAP:-1}"
 DONGLE_SUPPRESS_WLAN0="${DONGLE_SUPPRESS_WLAN0:-1}"
 REGDOM_TARGET="${REGDOM_TARGET:-}"        # e.g. "US" (empty = do not touch regdom)
 TRAFFIC_FALLBACK_BYTES="${TRAFFIC_FALLBACK_BYTES:-500000}"
+# PCIe ASPM control on WCN7850: 1=disable on active stream/traffic (zero idle drain), 2=always disable, 0=untouched
+DISABLE_ASPM_ON_STREAM="${DISABLE_ASPM_ON_STREAM:-1}"
+ASPM_TRAFFIC_THRESHOLD_BYTES="${ASPM_TRAFFIC_THRESHOLD_BYTES:-1000000}"  # 1 MB / 2 s = 4 Mbps
+ASPM_IDLE_TICKS="${ASPM_IDLE_TICKS:-5}"                                  # 5 * 2 s = 10 s hysteresis
+ASPM_KNOBS="l0s_aspm l1_aspm l1_1_aspm l1_2_aspm l1_1_pcipm l1_2_pcipm"
+# Tag outbound SteamVR Link UDP port 10400 packets as DSCP CS5 (40 / WMM AC_VI) via nftables
+TAG_VRLINK_UPLINK_QOS="${TAG_VRLINK_UPLINK_QOS:-1}"
+NFT_QOS_TABLE="frame_slo_qos"
 
 : > "$LOG" 2>/dev/null || true
 
@@ -56,6 +72,22 @@ first_phy() {
 is_streaming() {
     ps -eo comm= 2>/dev/null | grep -qx 'vrlinkrunthread' && return 0
     ps -eo args= 2>/dev/null | grep -q '/opt/steamvr/tools/vrlink/bin/linuxarm64/run_vrlink[.]sh' && return 0
+    return 1
+}
+
+is_other_streamer() {
+    ps -eo args= 2>/dev/null | grep -Eq '[V]irtualDesktop\.(Client|Android|Streamer)|[c]om\.guy_godin\.virtualdesktop|[v]dclient|[w]ivrn-server|[a]lvr_client|[m]oonlight-qt' && return 0
+    return 1
+}
+
+find_wifi_aspm_dir() {
+    local d
+    for d in /sys/class/net/wlan0/device/link /sys/class/net/wlanap/device/link /sys/class/ieee80211/*/device/link; do
+        if [ -d "$d" ] && [ -e "$d/l1_aspm" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
     return 1
 }
 
@@ -202,8 +234,90 @@ repair_regdom() {
 wlan0_suppressed=0
 wlanap_suppressed=0
 scans_blocked_by_us=0
+aspm_disabled_by_us=0
+declare -A aspm_orig_vals=()
+qos_installed_by_us=0
 saved_ap_ssid=""
 saved_ap_pass=""
+
+enable_vrlink_qos() {
+    [ "$TAG_VRLINK_UPLINK_QOS" -ne 1 ] && return 0
+    command -v nft >/dev/null 2>&1 || return 0
+    nft delete table inet "$NFT_QOS_TABLE" >/dev/null 2>&1 || true
+    if nft -f - <<EOF >/dev/null 2>&1
+table inet ${NFT_QOS_TABLE} {
+    chain output {
+        type route hook output priority mangle; policy accept;
+        oifname { "wlan0", "wlanap" } udp sport 10400 ip dscp set cs5
+        oifname { "wlan0", "wlanap" } udp dport 10400 ip dscp set cs5
+    }
+}
+EOF
+    then
+        qos_installed_by_us=1
+        log "enabled SteamVR Link uplink QoS (nftables inet ${NFT_QOS_TABLE}: UDP 10400 -> DSCP CS5 / AC_VI)"
+    else
+        log "WARNING: failed to install nftables SteamVR Link uplink QoS table"
+    fi
+}
+
+disable_vrlink_qos() {
+    [ "$qos_installed_by_us" -ne 1 ] && return 0
+    if command -v nft >/dev/null 2>&1; then
+        nft delete table inet "$NFT_QOS_TABLE" >/dev/null 2>&1 || true
+    fi
+    qos_installed_by_us=0
+}
+
+disable_pcie_aspm() {
+    local reason="$1"
+    [ "$DISABLE_ASPM_ON_STREAM" -eq 0 ] && return 0
+    local dir k val changed=0
+    dir=$(find_wifi_aspm_dir) || return 0
+
+    # Snapshot all original values BEFORE writing any 0 (clearing l1_aspm also clears l1_1/l1_2).
+    if [ "$aspm_disabled_by_us" -eq 0 ]; then
+        for k in $ASPM_KNOBS; do
+            [ -r "$dir/$k" ] || continue
+            val=$(cat "$dir/$k" 2>/dev/null || echo "")
+            if [ -z "${aspm_orig_vals[$k]:-}" ] && [ -n "$val" ]; then
+                aspm_orig_vals[$k]="$val"
+            fi
+        done
+    fi
+
+    for k in $ASPM_KNOBS; do
+        [ -w "$dir/$k" ] || continue
+        val=$(cat "$dir/$k" 2>/dev/null || echo "")
+        if [ "$val" != "0" ]; then
+            printf '0' > "$dir/$k" 2>/dev/null && changed=1 || true
+        fi
+    done
+
+    if [ "$aspm_disabled_by_us" -eq 0 ]; then
+        aspm_disabled_by_us=1
+        log "${reason} -> disabled Wi-Fi PCIe ASPM (${dir})"
+    elif [ "$changed" -eq 1 ]; then
+        log "${reason} -> re-disabled Wi-Fi PCIe ASPM after driver reset (${dir})"
+    fi
+}
+
+restore_pcie_aspm() {
+    local reason="$1"
+    [ "$aspm_disabled_by_us" -ne 1 ] && return 0
+    local dir k orig
+    dir=$(find_wifi_aspm_dir) || dir=""
+    if [ -n "$dir" ]; then
+        for k in $ASPM_KNOBS; do
+            [ -w "$dir/$k" ] || continue
+            orig="${aspm_orig_vals[$k]:-1}"
+            printf '%s' "$orig" > "$dir/$k" 2>/dev/null || true
+        done
+    fi
+    aspm_disabled_by_us=0
+    aspm_orig_vals=()
+    log "${reason} -> restored Wi-Fi PCIe ASPM"
+}
 
 suppress_wlan0() {
     [ "$DONGLE_SUPPRESS_WLAN0" -ne 1 ] && return 0
@@ -329,6 +443,8 @@ cleaned=0
 cleanup() {
     [ "$cleaned" -eq 1 ] && return 0
     cleaned=1
+    disable_vrlink_qos
+    restore_pcie_aspm "service stopping"
     release_scan_block
     restore_wlan0 "service stopping"
     restore_wlanap "service stopping"
@@ -338,7 +454,7 @@ trap 'exit 0' TERM INT
 
 stream_label=no
 is_streaming && stream_label=yes
-log "frame-SLO started stream=${stream_label} wlan0=$(state_of) regdom_target=${REGDOM_TARGET:-none} router_teardown_wlanap=${ROUTER_TEARDOWN_WLANAP} dongle_suppress_wlan0=${DONGLE_SUPPRESS_WLAN0}"
+log "frame-SLO started stream=${stream_label} wlan0=$(state_of) regdom_target=${REGDOM_TARGET:-none} router_teardown_wlanap=${ROUTER_TEARDOWN_WLANAP} dongle_suppress_wlan0=${DONGLE_SUPPRESS_WLAN0} disable_aspm=${DISABLE_ASPM_ON_STREAM} vrlink_uplink_qos=${TAG_VRLINK_UPLINK_QOS}"
 
 # Wait for wireless phy on cold boot (dynamic phy name, survives module reloads).
 for ((i = 0; i < 30; i++)); do
@@ -347,6 +463,7 @@ for ((i = 0; i < 30; i++)); do
 done
 
 repair_regdom
+enable_vrlink_qos
 
 prev_ap_rx=$(read_u64 /sys/class/net/wlanap/statistics/rx_bytes)
 prev_ap_tx=$(read_u64 /sys/class/net/wlanap/statistics/tx_bytes)
@@ -355,6 +472,7 @@ prev_w0_tx=$(read_u64 /sys/class/net/wlan0/statistics/tx_bytes)
 
 active_mode="none"
 idle_ticks=0
+aspm_idle_ticks=0
 w0_lost_ticks=0
 tick=0
 
@@ -380,7 +498,34 @@ while :; do
     prev_w0_rx=$w0_rx
     prev_w0_tx=$w0_tx
 
+    vrlink_active=0
     if is_streaming; then
+        vrlink_active=1
+    fi
+
+    # On-demand Wi-Fi PCIe ASPM management (covers VR Link, Virtual Desktop, ALVR, WiVRn, Moonlight, etc.)
+    if [ "$DISABLE_ASPM_ON_STREAM" -eq 2 ]; then
+        disable_pcie_aspm "always-off policy"
+    elif [ "$DISABLE_ASPM_ON_STREAM" -eq 1 ]; then
+        total_wifi_delta=$((delta_ap + delta_w0))
+        if [ "$vrlink_active" -eq 1 ]; then
+            aspm_idle_ticks=0
+            disable_pcie_aspm "vrlink active"
+        elif [ "$total_wifi_delta" -ge "$ASPM_TRAFFIC_THRESHOLD_BYTES" ]; then
+            aspm_idle_ticks=0
+            disable_pcie_aspm "active Wi-Fi stream ($((total_wifi_delta / 250000)) Mbps)"
+        elif is_other_streamer; then
+            aspm_idle_ticks=0
+            disable_pcie_aspm "VR/game streamer process active"
+        else
+            aspm_idle_ticks=$((aspm_idle_ticks + 1))
+            if [ "$aspm_disabled_by_us" -eq 1 ] && [ "$aspm_idle_ticks" -ge "$ASPM_IDLE_TICKS" ]; then
+                restore_pcie_aspm "Wi-Fi idle"
+            fi
+        fi
+    fi
+
+    if [ "$vrlink_active" -eq 1 ]; then
         idle_ticks=0
         detected=$(detect_vrlink_mode "$delta_ap" "$delta_w0")
 
