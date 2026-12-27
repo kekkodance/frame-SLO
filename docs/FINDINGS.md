@@ -148,19 +148,19 @@ After every other fix, router Wi-Fi sessions still showed `~2` short stalls per 
 
 **Correlation.** Taking each clock's tick index `k mod 4`, stalls landed on only 2 consecutive residues out of 4 in every session (e.g. Clock A `{0: 0, 1: 22, 2: 33, 3: 0}`, Clock B `{0: 0, 1: 0, 2: 13, 3: 17}`), i.e. on the two fragmenting sizes and never on `12` or `1376 B`.
 
-**Reproduction (synthetic, no SteamVR running).** One extra datagram inserted at position `100` of a `240 × 1400 B` PC → headset burst, same 5-tuple:
+**Reproduction (synthetic, no SteamVR running).** One extra datagram inserted at position `100` of a `240 × 1400 B` PC → headset burst, same 5-tuple (both router and direct Valve 8832CU dongle tested at `MTU 1500` on the same PC and headset):
 
-| Inserted datagram | Burst span at headset |
-|---|---|
-| none | `1.90 ms` |
-| `1472 B` (exactly fits 1500 MTU) | `3.09 ms` |
-| `1473 B` (1 byte over → 2 fragments) | **`24.39 ms`** |
-| `2212 B` | **`23.04 ms`** |
-| `3152 B` | **`23.88 ms`** |
-| `2212 B` on a *different* UDP port | `< 10.8 ms` |
-| `2212 B` headset → PC direction | `1.54 ms` |
+| Inserted datagram | BE550 router (`wlan0`) | Valve 8832CU dongle (`wlanap`) |
+|---|---:|---:|
+| none | `1.90 ms` | `4.12 ms` |
+| `1472 B` (exactly fits 1500 MTU) | `3.09 ms` | `3.84 ms` |
+| `1473 B` (1 byte over → 2 fragments) | **`24.39 ms`** | `4.80 ms` |
+| `2212 B` | **`23.04 ms`** | `5.45 ms` |
+| `3152 B` | **`23.88 ms`** | `4.23 ms` |
+| `2212 B` on a *different* UDP port | `< 10.8 ms` | – |
+| `2212 B` headset → PC direction | `1.54 ms` | – |
 
-A `tcpdump` on headset `wlan0` shows packets `0–99` arriving within `0.8 ms`, then the next `~20` packets each arriving `1.0–2.4 ms` apart, then the rest at full speed. The PC finishes sending the whole burst in `1.0–1.6 ms`, so the delay is added after the PC NIC. The direction and 5-tuple dependence point at the AP's per-flow forwarding path (e.g. a flow-acceleration cache falling back to a slow path on fragments) on the tested TP-Link Archer BE550, but this has **not** been confirmed inside the router.
+A `tcpdump` on headset `wlan0` shows packets `0–99` arriving within `0.8 ms`, then the next `~20` packets each arriving `1.0–2.4 ms` apart, then the rest at full speed. The PC finishes sending the whole burst in `1.0–1.6 ms`, and the exact same test over the direct Valve 8832CU USB dongle (`MTU 1500`, no router in the path) shows no fragmentation cliff at all (`4.23–5.45 ms`). That isolates the ~24 ms stall to the router's Ethernet → Wi-Fi per-flow forwarding path (likely a flow-acceleration cache falling back to a slow path on fragments, though not inspected inside the router) and also explains why the bug does not surface on the USB dongle.
 
 **Fix and result.** Headset: drop outgoing probe *requests* on `wlan0` (`frame_slo_mtuprobe`). PC: `"disableUberLink": true` (plain `SVLDataLinkUDP`, which sends no probes; confirmed by the filter's echo-side counter staying at `0`). One `15.2 min` session vs. a `14.0 min` session earlier the same day (same PC, router, game type):
 
