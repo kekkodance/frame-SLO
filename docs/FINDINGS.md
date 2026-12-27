@@ -12,7 +12,7 @@ Both `wlan0` (managed station) and `wlanap` (SoftAP for the Valve wireless USB d
 
 - **When streaming over the USB dongle (`wlanap`):** leaving `wlan0` managed by NetworkManager triggers periodic background scans (`filtered scan on phy0`) and Multi-Channel Concurrency (MCC) radio switches. Unmanaging `wlan0` while VR Link is active on `wlanap` eliminates these scans.
 - **When streaming over a home Wi-Fi router (`wlan0`):** `softapmanager` normally keeps `wlanap` running concurrently on the same radio. Tearing down `wlanap` (`softapcmd teardown`) while VR Link is active on `wlan0` (after saving its live SSID/password from `softapcmd status` / `/var/run/softapmanager.laststate`), while preserving `cfg80211_block_scans=6` and `wlan0 power_save off`, enforces true Single Link Operation.
-- **Transport detection:** polling `ss -unap` for `ESTAB` UDP sockets owned by `vrlinkrunthread` accurately identifies `wlan0` vs `wlanap` even during low-traffic menu scenes without flapping.
+- **Transport detection:** established UDP sockets owned by `vrlinkrunthread` provide transport evidence even during low-traffic menu scenes. The watcher checks the local endpoint and link health before suppressing the other interface.
 
 ---
 

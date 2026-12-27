@@ -1,13 +1,16 @@
 [Unit]
 Description=Steam Frame Single Link Operation post-suspend ath12k reload
 Documentation=file:///var/lib/frame-slo/frame-slo-resume.sh
-After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+After=suspend.target
 ConditionPathExists=/var/lib/frame-slo/frame-slo-resume.sh
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/default/frame-slo
 ExecStart=/usr/bin/bash /var/lib/frame-slo/frame-slo-resume.sh
-TimeoutStartSec=30s
+ExecStopPost=/usr/bin/bash /var/lib/frame-slo/frame-slo-resume.sh --recover
+TimeoutStartSec=55s
+TimeoutStopSec=40s
 
 [Install]
-WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+WantedBy=suspend.target

@@ -8,10 +8,16 @@ set -eu
 
 REPO_RAW="${FRAME_SLO_RAW_URL:-https://raw.githubusercontent.com/kekkodance/frame-SLO/main}"
 
+if [ "$#" -gt 0 ]; then
+    case "$1" in
+        -h|--help) echo "Usage: sh uninstall.sh"; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+fi
+
 TMP_U=""
 cleanup_tmp() {
-    if [ -n "$TMP_U" ]; then rm -f "$TMP_U"; fi
-    if [ -n "${FRAME_SLO_CLEANUP_FILE:-}" ]; then rm -f "$FRAME_SLO_CLEANUP_FILE"; fi
+    if [ -n "$TMP_U" ]; then rm -f -- "$TMP_U" || true; fi
     return 0
 }
 trap cleanup_tmp EXIT
@@ -24,16 +30,53 @@ if [ "$(id -u)" -ne 0 ]; then
         curl -fsSL "${REPO_RAW}/uninstall.sh" -o "$TMP_U"
         TARGET="$TMP_U"
     fi
-    if [ -r /dev/tty ]; then
-        exec sudo env "FRAME_SLO_CLEANUP_FILE=$TMP_U" sh "$TARGET" </dev/tty
-    else
-        exec sudo env "FRAME_SLO_CLEANUP_FILE=$TMP_U" sh "$TARGET"
-    fi
+    sudo sh "$TARGET"
+    exit 0
 fi
 
+LIB=/var/lib/frame-slo
+STATE=/run/frame-slo
+MODPROBE=/etc/modprobe.d/ath12k.conf
+MODPROBE_STATE="$LIB/ath12k-override"
+exec 9>/run/lock/frame-slo-install.lock
+flock -w 15 9 || { echo "ERROR: Another frame-SLO operation is in progress." >&2; exit 1; }
+
 echo "=== Uninstalling frame-SLO ==="
-systemctl disable --now frame-slo.service >/dev/null 2>&1 || true
-systemctl disable frame-slo-resume.service >/dev/null 2>&1 || true
+for unit in frame-slo-resume.service frame-slo.service; do
+    if [ "$(systemctl show -p LoadState --value "$unit")" = loaded ]; then
+        systemctl disable --now "$unit" >/dev/null ||
+            { echo "ERROR: Could not stop $unit; frame-SLO files retained." >&2; exit 1; }
+    fi
+done
+
+if [ -f "$STATE/resume-pending" ]; then bash "$LIB/frame-slo-resume.sh" --recover; fi
+if [ -f "$STATE/wifi.lock" ]; then bash "$LIB/frame-slo.sh" --recover; fi
+
+if command -v nft >/dev/null 2>&1; then
+    for table in frame_slo_qos frame_slo_mtuprobe; do
+        if nft list table inet "$table" >/dev/null 2>&1; then nft delete table inet "$table"; fi
+    done
+fi
+
+REBOOT=0
+if [ -f "$MODPROBE_STATE/applied" ]; then
+    if [ ! -L "$MODPROBE" ] && cmp -s "$MODPROBE_STATE/applied" "$MODPROBE"; then
+        if [ -e "$MODPROBE_STATE/prior" ] || [ -L "$MODPROBE_STATE/prior" ]; then
+            tmp_modprobe=$(mktemp "/etc/modprobe.d/.frame-slo.XXXXXX")
+            cp -aTf -- "$MODPROBE_STATE/prior" "$tmp_modprobe"
+            mv -Tf -- "$tmp_modprobe" "$MODPROBE"
+        else
+            rm -f -- "$MODPROBE"
+        fi
+        rm -f -- "$MODPROBE_STATE/applied" "$MODPROBE_STATE/prior"
+        rmdir -- "$MODPROBE_STATE"
+        REBOOT=1
+    else
+        echo "$MODPROBE was changed outside frame-SLO; kept it and retained the backup in $MODPROBE_STATE."
+    fi
+elif [ -e "$MODPROBE" ]; then
+    echo "No recorded frame-SLO ownership of $MODPROBE; kept the existing file."
+fi
 
 rm -f /etc/systemd/system/frame-slo.service \
       /etc/systemd/system/multi-user.target.wants/frame-slo.service \
@@ -44,31 +87,17 @@ rm -f /etc/systemd/system/frame-slo.service \
       /etc/systemd/system/suspend-then-hibernate.target.wants/frame-slo-resume.service \
       /etc/default/frame-slo \
       /etc/atomic-update.conf.d/frame-slo.conf \
-      /etc/modprobe.d/ath12k.conf \
       /var/lib/frame-slo/frame-slo.sh \
       /var/lib/frame-slo/frame-slo-resume.sh \
       /var/lib/frame-slo/uninstall.sh \
       /var/lib/frame-slo/status.sh \
       /run/frame-slo.log \
-      /run/frame-slo.softap-laststate
-rmdir /var/lib/frame-slo 2>/dev/null || true
+      /run/frame-slo.softap-laststate \
+      "$STATE/wifi.lock" \
+      "$STATE/watcher.lock"
+rmdir "$STATE" "$LIB" 2>/dev/null || true
 
 systemctl daemon-reload
 
-# Make sure wlan0 is managed, softapmanager is running, nft tables are removed, and Wi-Fi PCIe ASPM is restored.
-command -v nft >/dev/null 2>&1 && nft delete table inet frame_slo_qos >/dev/null 2>&1 || true
-command -v nft >/dev/null 2>&1 && nft delete table inet frame_slo_mtuprobe >/dev/null 2>&1 || true
-for d in /sys/class/net/wlan0/device/link /sys/class/net/wlanap/device/link /sys/class/ieee80211/*/device/link; do
-    if [ -d "$d" ] && [ -e "$d/l1_aspm" ]; then
-        for k in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm l1_1_pcipm l1_2_pcipm; do
-            [ -w "$d/$k" ] && printf '1' > "$d/$k" 2>/dev/null || true
-        done
-        break
-    fi
-done
-nmcli device set wlan0 managed yes >/dev/null 2>&1 || true
-systemctl restart softapmanager >/dev/null 2>&1 || true
-
-echo "Removed frame-SLO service, scripts, atomic-update keep list, and /etc/modprobe.d/ath12k.conf."
-echo "NOTE: Reboot to restore stock ath12k rx_reorder_timeout (2,2,2,2)."
-echo "NOTE: If you passed --regdom during install, restore /etc/conf.d/wireless-regdom manually if desired."
+echo "Removed the frame-SLO service, scripts, and keep list."
+if [ "$REBOOT" -eq 1 ]; then echo "Reboot to apply the restored ath12k module configuration."; fi

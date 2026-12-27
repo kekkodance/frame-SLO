@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import math
-import os
 import re
 import sys
 from collections import Counter
@@ -48,7 +47,10 @@ def parse_ts(line: str) -> float | None:
         MONTHS[m.group(1)], int(m.group(2)), int(m.group(3)),
         int(m.group(4)), int(m.group(5)), int(m.group(6)), int(m.group(7)),
     )
-    return dt.datetime(year, mon, day, hh, mm, ss, ms * 1000).timestamp()
+    try:
+        return dt.datetime(year, mon, day, hh, mm, ss, ms * 1000).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def rayleigh(times: list[float], period: float) -> tuple[float, float]:
@@ -63,24 +65,30 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Analyze SteamVR driver_vrlink.txt streaming health.")
     ap.add_argument("--log", type=Path, default=default_log_path(), help="Path to driver_vrlink.txt")
     ap.add_argument("--minutes", type=float, default=0.0, help="Only analyze the last N minutes (0 = whole file)")
+    ap.add_argument("--bandwidth", type=float, default=250.0, help="Fixed Mbps threshold for all bandwidth histograms")
     ap.add_argument("--period-scan", action="store_true", help="Run Rayleigh periodicity scan around 1.0 s on resets/bad-links")
     args = ap.parse_args()
+    if not math.isfinite(args.minutes) or args.minutes < 0:
+        ap.error("--minutes must be finite and nonnegative")
+    if not math.isfinite(args.bandwidth) or args.bandwidth <= 0:
+        ap.error("--bandwidth must be finite and positive")
 
-    if not args.log.exists():
-        print(f"Log file not found: {args.log}", file=sys.stderr)
-        return 1
-
-    lines = args.log.read_text(encoding="utf-8", errors="ignore").splitlines()
     stamped: list[tuple[float, str]] = []
-    for line in lines:
-        ts = parse_ts(line)
-        if ts is not None:
-            stamped.append((ts, line))
+    try:
+        with args.log.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                ts = parse_ts(line)
+                if ts is not None:
+                    stamped.append((ts, line))
+    except OSError as error:
+        print(f"Could not read log {args.log}: {error.strerror}", file=sys.stderr)
+        return 1
 
     if not stamped:
         print("No timestamped VRLink lines found.")
         return 0
 
+    stamped.sort(key=lambda entry: entry[0])
     if args.minutes > 0:
         cutoff = stamped[-1][0] - args.minutes * 60.0
         stamped = [(t, l) for t, l in stamped if t >= cutoff]
@@ -98,15 +106,11 @@ def main() -> int:
     bad_ts: list[float] = []
     pings: list[float] = []
     bw_low_pcts: list[float] = []
-    target_bw: float = 250.0
+    target_bw = args.bandwidth
 
     for ts, line in stamped:
-        hm = dt.datetime.fromtimestamp(ts).strftime("%H:%M")
+        hm = dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
         by_min.setdefault(hm, Counter())
-
-        mbw = re.search(r"Link BW: Est ([0-9.]+) Mbit/s", line)
-        if mbw:
-            target_bw = float(mbw.group(1))
 
         if "ReportStreamReset()" in line:
             by_min[hm]["Reset"] += 1
@@ -115,17 +119,17 @@ def main() -> int:
         if "Bad link event:" in line:
             by_min[hm]["Bad"] += 1
             bad_ts.append(ts)
-            mp = re.search(r"ping ([0-9.]+) ms", line)
+            mp = re.search(r"ping (\d+(?:\.\d+)?) ms", line)
             if mp:
                 pings.append(float(mp.group(1)))
 
         if "Link BW hist:" in line:
-            mh = re.search(r"w ([0-9.]+)\s+([0-9,]+)", line)
+            mh = re.search(r"w (\d+(?:\.\d+)?)\s+(\d+(?:,\d+)*)", line)
             if mh:
                 width = float(mh.group(1))
-                vals = [int(x) for x in mh.group(2).split(",") if x.strip()]
+                vals = [int(x) for x in mh.group(2).split(",")]
                 tot = sum(vals)
-                if tot > 0:
+                if width > 0 and tot > 0:
                     low = sum(v for i, v in enumerate(vals) if i * width < target_bw)
                     bw_low_pcts.append(100.0 * low / tot)
 
@@ -145,21 +149,25 @@ def main() -> int:
                              "NetworkSlow", "Holdoff", "DecodeSlow", "RenderGpuSlow"):
                         by_min[hm][k] += iv
 
-    mins = pa_frames / 90.0 / 60.0 if pa_frames else max((t1 - t0) / 60.0, 1e-6)
-    print(f"\nAttribution: {pa_blocks} blocks ({pa_frames} frames ~ {mins:.2f} min @ 90 Hz)")
-    print(f"StreamResets: {len(reset_ts)} ({len(reset_ts)/mins:.2f}/min) | BadLink: {len(bad_ts)} ({len(bad_ts)/mins:.2f}/min)")
+    mins = (t1 - t0) / 60.0
+
+    def rate(count: int) -> str:
+        return f"{count / mins:.2f}/min" if mins > 0 else "no elapsed time"
+
+    print(f"\nAttribution: {pa_blocks} blocks ({pa_frames} frames); log window {mins:.2f} min")
+    print(f"StreamResets: {len(reset_ts)} ({rate(len(reset_ts))}) | BadLink: {len(bad_ts)} ({rate(len(bad_ts))})")
     if pings:
         ps = sorted(pings)
         print(f"Ping (bad-link): min={ps[0]:.1f} med={ps[len(ps)//2]:.1f} p95={ps[int(len(ps)*0.95)]:.1f} max={ps[-1]:.1f} ms")
     if bw_low_pcts:
-        print(f"Link BW < {target_bw:.0f} Mbps across {len(bw_low_pcts)} windows: avg={sum(bw_low_pcts)/len(bw_low_pcts):.2f}% max={max(bw_low_pcts):.2f}%")
+        print(f"Link BW < {target_bw:g} Mbps across {len(bw_low_pcts)} windows: avg={sum(bw_low_pcts)/len(bw_low_pcts):.2f}% max={max(bw_low_pcts):.2f}%")
 
     if outcomes:
-        print("Outcomes (/min): " + ", ".join(f"{k}={v} ({v/mins:.1f}/m)" for k, v in outcomes.most_common()))
+        print("Outcomes: " + ", ".join(f"{k}={v} ({rate(v)})" for k, v in outcomes.most_common()))
     if causes:
         top = ["ClientRxLoss", "HostRxLoss", "RetransmitRequested", "WgpGap",
                "NetworkSlow", "Holdoff", "DecodeSlow", "RenderGpuSlow", "AppSlow"]
-        print("Key causes (/min): " + ", ".join(f"{k}={causes[k]} ({causes[k]/mins:.1f}/m)" for k in top if causes[k]))
+        print("Key causes: " + ", ".join(f"{k}={causes[k]} ({rate(causes[k])})" for k in top if causes[k]))
 
     print("\nMinute | Resets | Bad | HostRx | ClientRx | Retrans | WgpGap | NetSlow | Holdoff | GpuSlow")
     for hm in sorted(by_min):
@@ -171,15 +179,21 @@ def main() -> int:
         )
 
     if args.period_scan:
+        periods = [i / 1e5 for i in range(99000, 101001, 5)]
         for label, arr in [("StreamResets", reset_ts), ("BadLink", bad_ts)]:
-            if len(arr) >= 6:
-                best = max(
-                    (rayleigh(arr, i / 1e5)[0], i / 1e5, rayleigh(arr, i / 1e5)[1])
-                    for i in range(99000, 101001, 5)
+            if len(arr) >= 6 and arr[-1] > arr[0]:
+                offsets = [ts - arr[0] for ts in arr]
+                period, (strength, phase) = max(
+                    ((period, rayleigh(offsets, period)) for period in periods),
+                    key=lambda result: result[1][0],
                 )
-                z = len(arr) * (best[0] ** 2)
-                pval = math.exp(-z)
-                print(f"\nPeriod scan ({label}, n={len(arr)}): best_p={best[1]:.5f}s R={best[0]:.4f} phase={best[2]:.1f}deg (Rayleigh p~{pval:.2e})")
+                z = len(arr) * strength**2
+                pval = min(1.0, len(periods) * math.exp(-z))
+                print(
+                    f"\nPeriod scan ({label}, n={len(arr)}): best period={period:.5f}s "
+                    f"R={strength:.4f} phase={phase:.1f}deg from first event "
+                    f"(approx. scan-adjusted p~{pval:.2e})"
+                )
 
     return 0
 

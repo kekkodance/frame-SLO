@@ -8,6 +8,7 @@ echo "KERNEL: $(uname -r)"
 echo "--- SERVICE ---"
 echo "frame-slo: enabled=$(systemctl is-enabled frame-slo.service 2>&1 || true) active=$(systemctl is-active frame-slo.service 2>&1 || true)"
 echo "frame-slo-resume: enabled=$(systemctl is-enabled frame-slo-resume.service 2>&1 || true)"
+echo "suspend target: $(systemctl show suspend.target -p LoadState --value 2>&1 || true)"
 systemctl show frame-slo.service -p MainPID -p ActiveEnterTimestamp -p NRestarts --no-pager 2>&1 || true
 [ -f /etc/default/frame-slo ] && grep -v '^#' /etc/default/frame-slo | grep -v '^$' || true
 
@@ -30,21 +31,18 @@ for d in /sys/class/net/wlan0/device/link /sys/class/net/wlanap/device/link /sys
 done
 if [ "$(id -u)" -eq 0 ] && command -v nft >/dev/null 2>&1; then
     if nft list table inet frame_slo_qos >/dev/null 2>&1; then
-        echo "vrlink_uplink_qos=active (nftables inet frame_slo_qos: UDP 10400 -> DSCP CS5 / AC_VI)"
+        echo "vrlink_uplink_qos=active (nftables inet frame_slo_qos: UDP 10400 -> DSCP CS5)"
     else
         echo "vrlink_uplink_qos=inactive"
     fi
     probe_counter=$(nft list table inet frame_slo_mtuprobe 2>/dev/null | grep -o 'counter packets [0-9]*' | awk '{print $3}')
     if [ -n "$probe_counter" ]; then
-        echo "vrlink_mtu_probe_filter=active (wlan0, dropped ${probe_counter} probe requests since start)"
+        echo "vrlink_mtu_probe_filter=active (wlan0, dropped ${probe_counter} probe requests in current table)"
     else
         echo "vrlink_mtu_probe_filter=inactive"
     fi
-elif grep -q 'enabled SteamVR Link uplink QoS' /run/frame-slo.log 2>/dev/null; then
-    echo "vrlink_uplink_qos=active (per /run/frame-slo.log; run as root to query nft)"
-    grep -q 'enabled SteamVR Link MTU-probe filter' /run/frame-slo.log 2>/dev/null && echo "vrlink_mtu_probe_filter=active (per /run/frame-slo.log)"
 else
-    echo "vrlink_uplink_qos=unknown (run as root to query nft)"
+    echo "nftables state unavailable (root and nft required)"
 fi
 [ -f /etc/modprobe.d/ath12k.conf ] && cat /etc/modprobe.d/ath12k.conf || echo "(no /etc/modprobe.d/ath12k.conf)"
 

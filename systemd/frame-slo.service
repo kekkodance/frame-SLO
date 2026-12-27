@@ -10,9 +10,10 @@ ConditionPathExists=/var/lib/frame-slo/frame-slo.sh
 Type=simple
 EnvironmentFile=-/etc/default/frame-slo
 ExecStart=/usr/bin/bash /var/lib/frame-slo/frame-slo.sh
+ExecStopPost=/usr/bin/bash /var/lib/frame-slo/frame-slo.sh --recover
 Restart=always
 RestartSec=5s
-TimeoutStopSec=10s
+TimeoutStopSec=45s
 
 [Install]
 WantedBy=multi-user.target
