@@ -452,7 +452,7 @@ next_ap_create=0
 restore_wlanap() {
     local reason="$1"
     [ -f "$WLANAP_STATE" ] || return 0
-    local current expected
+    local current expected st
     local -a credentials
     current=$(softap_credentials) || return 1
     expected=$(cat "$WLANAP_STATE") || return 1
@@ -469,6 +469,25 @@ restore_wlanap() {
         next_ap_create=$((SECONDS + 5))
         mapfile -t credentials < "$WLANAP_STATE" || return 1
         if [ "${#credentials[@]}" -eq 2 ] && [ -n "${credentials[0]}" ] && [ -n "${credentials[1]}" ]; then
+            # Clear softapmanager's cached 6 GHz STA frequency when wlan0 is no longer connected,
+            # otherwise HBS6 splits AP down to 5 GHz 80 MHz instead of 6 GHz 160 MHz.
+            st=$(state_of 2>/dev/null || true)
+            if [ "$st" != 100 ]; then
+                if timeout 8s systemctl restart softapmanager >/dev/null 2>&1; then
+                    log "$reason -> restarted softapmanager (wlan0 disconnected, clearing cached STA band)"
+                    sleep 1
+                fi
+                current=$(softap_credentials 2>/dev/null || true)
+                if [ -n "$current" ]; then
+                    if [ "$current" = "$expected" ]; then
+                        log "$reason -> wlanap restored"
+                    else
+                        log "$reason -> wlanap is already running with a different configuration"
+                    fi
+                    rm -f -- "$WLANAP_STATE"
+                    return 0
+                fi
+            fi
             if ! timeout 3s softapcmd create "${credentials[0]}" "${credentials[1]}" hbs6 noroute >/dev/null 2>&1; then
                 log "WARNING: $reason -> SoftAP recreation failed; keeping saved credentials for retry"
             fi
