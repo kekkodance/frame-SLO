@@ -27,21 +27,6 @@ Open **Konsole** on your Steam Frame, and type in:
 curl -fsSL https://raw.githubusercontent.com/kekkodance/frame-SLO/main/install.sh | sh
 ```
 
-Reboot once if the installer asks (required the first time to apply `rx_reorder_timeout=0,0,0,0`).
-Pass `--no-ath12k` to leave your current module configuration alone. If an install replaces an existing `/etc/modprobe.d/ath12k.conf`, it saves the previous file for uninstall.
-
-Optional regulatory domain override:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/kekkodance/frame-SLO/main/install.sh | sh -s -- --regdom US
-```
-
-Check live status anytime from Konsole:
-
-```sh
-/var/lib/frame-slo/status.sh
-```
-
 ## How does it work?
 
 1. **[frame-slo.sh](frame-slo.sh)** + **[systemd/frame-slo.service](systemd/frame-slo.service)**
@@ -105,7 +90,7 @@ Or offline from the headset:
 sudo /var/lib/frame-slo/uninstall.sh
 ```
 
-Reboot if asked to apply the restored module configuration. The uninstaller leaves files whose ownership it cannot establish in place. If an older release changed `/etc/conf.d/wireless-regdom`, restore that previous setting separately; current releases change only `REGDOM_TARGET` in their own configuration.
+Reboot if asked to apply the restored module configuration.
 
 ## License
 
