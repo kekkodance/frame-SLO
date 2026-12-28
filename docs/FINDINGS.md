@@ -174,3 +174,9 @@ A `tcpdump` on headset `wlan0` shows packets `0–99` arriving within `0.8 ms`, 
 | Probe requests dropped by the filter | – | `988` |
 
 This is one before/after pair, not a controlled A/B series, and `HostRxLoss`/`ClientRxLoss` are not compared because they may be UberLink-only counters.
+
+**Dongle-compatible PC alternative (`Jumbo Frame = 4088 Bytes` on Ethernet, UberLink ON).** Setting `*JumboPacket = 4088 Bytes` (`NlMtu = 4074`) on the PC's wired Realtek 2.5GbE NIC (leaving the USB dongle at `1500`) stops Windows from IPv4-fragmenting the PC's `2212 B` and `3152 B` probes. On the BE550 6 GHz link, the router's `1500`-MTU L2 bridge drops those oversized frames silently (`probe_rx = []`) without triggering the flow-cache stall:
+
+- **Synthetic mid-burst stress test (`270` frames @ `90 Hz`, `68 × 2212/3152 B` probes at `p100`):** bad frames (`>= 10 ms` or lost) dropped from **`184 / 270` (`max 92.83 ms`)** to **`0 / 270` (`p50 = 2.07 ms`, `p99 = 4.94 ms`, `max = 5.52 ms`, `0 / 64,800` lost)**; single-burst spans were `2.31 ms` (`2212 B`) and `2.34 ms` (`3152 B`), and an unfragmented `1473 B` probe passed in `1.70 ms`.
+- **Live upstairs BE550 session (`9,457` active frames with UberLink ON + `allowMultipleLinks: true`):** **`0` `SVLFEC: substantive retry`**, **`0` `ClientRxLoss`**, **`0` `HostRxLoss`**, **`0` `NotReceived`**, **`0` `AudioClientDrop`**, and `3` `NetworkSlow` frames total.
+- **WAN & LAN sanity:** BE550 returned `ICMP Fragmentation Needed (MTU 1492)` for WAN `DF=1` probes (`1.1.1.1`), and `32 KB` HTTPS POST + `64 KB` LAN SSH upload succeeded normally.

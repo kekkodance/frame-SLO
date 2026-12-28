@@ -28,6 +28,12 @@
   - In Device Manager → Advanced: disable **Energy-Efficient Ethernet (EEE)**, **Advanced EEE**, **Green Ethernet**, **Power Saving Mode**, **Gigabit Lite**, and **Flow Control**.
   - Set **Receive Buffers** and **Transmit Buffers** to `2048` (if supported), keep **Receive Side Scaling (RSS)** enabled.
   - Uncheck *"Allow the computer to turn off this device to save power"* in Power Management.
+  - **Optional (eliminates PC-side `1 s` UberLink MTU-probe stalls on affected routers while keeping the Valve dongle working):** set **Jumbo Frame** to **`4088 Bytes`** on the wired Ethernet NIC only (leave the USB dongle at `1500`). Windows sends SteamVR Link's `2212 B` / `3152 B` probes as unfragmented Ethernet frames that drop cleanly at a `1500`-MTU L2 Ethernet→Wi-Fi bridge instead of IPv4-fragmenting mid-burst (see [FINDINGS.md §7](FINDINGS.md#7-steamvr-link-uberlink-mtu-probe-stalls-1000-s-clock)).
+- **Windows Downlink WMM `AC_VI` QoS (pairs with `frame-SLO`'s uplink QoS):**
+  - Enable `"enableQoS": true` in `steamvr.vrsettings` (under `driver_vrlink`) and add a Windows QoS policy so `vrserver.exe` UDP traffic is marked `DSCP 40` (`CS5` → `AC_VI`):
+    ```powershell
+    New-NetQosPolicy -Name "SteamVR-Link-AC_VI" -AppPathNameMatchCondition "vrserver.exe" -IPProtocolMatchCondition UDP -DSCPAction 40 -NetworkProfile All
+    ```
 
 ---
 

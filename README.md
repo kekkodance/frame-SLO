@@ -70,16 +70,26 @@ Check live status anytime from Konsole:
 > [!TIP]
 > For companion router, switch, and Windows PC settings (OFDMA/TWT/MLO, `160 MHz` vs `80 MHz`, Realtek NDIS tuning, and unmanaged switch stall diagnostics), see [docs/ROUTER_AND_PC_CHECKLIST.md](docs/ROUTER_AND_PC_CHECKLIST.md).
 
-### Optional PC tweak: `disableUberLink` (router Wi-Fi users only)
+### Optional PC tweaks (eliminates the PC's `1 s` probe clock)
 
-The headset filter removes the headset's own probe clock. The PC (`vrserver.exe`) runs a second, independent `1 s` probe clock that `frame-SLO` cannot touch from the headset. If you **only** stream over your router (not the Valve dongle), you can switch the PC side to the plain UDP transport, which sends no MTU probes:
+The headset filter removes the headset's own `1 s` probe clock (Clock B). The PC (`vrserver.exe`) runs a second, independent `1 s` probe clock (Clock A) that `frame-SLO` cannot touch from the headset. If your router hits the fragmentation stall (see [docs/FINDINGS.md](docs/FINDINGS.md#7-steamvr-link-uberlink-mtu-probe-stalls-1000-s-clock)), you have two PC-side options:
 
-1. On the Frame, set `DROP_VRLINK_MTU_PROBE=2` in `/etc/default/frame-slo`, restart `frame-slo.service`, and use `sudo /var/lib/frame-slo/status.sh` to verify the filter is active.
-2. Close SteamVR, then add `"disableUberLink" : true,` inside the `"driver_vrlink"` block in `C:\Program Files (x86)\Steam\config\steamvr.vrsettings`.
-3. Start SteamVR and connect from the headset. Remove the PC setting before disabling or uninstalling the headset filter.
+- **Option A — `Jumbo Frame = 4088 Bytes` on PC Ethernet (works with UberLink & the Valve dongle):**
+  Run in an Administrator PowerShell (replace `"Ethernet"` if your wired NIC has a different name; leave the dongle at `1500`):
+  ```powershell
+  Set-NetAdapterAdvancedProperty -Name "Ethernet" -DisplayName "Jumbo Frame" -DisplayValue "4088 Bytes"
+  ```
+  Windows then sends the PC's `2212 B` and `3152 B` probes as single unfragmented Ethernet frames instead of IPv4 fragments. On routers whose `1500`-MTU Ethernet → Wi-Fi L2 bridge silently drops oversized frames (verified on a TP-Link Archer BE550), those probes never fragment or stall the video burst, while normal `1376 B` VR Link traffic and TCP (`MSS = 1460`) pass unchanged. UberLink and `"allowMultipleLinks": true` stay enabled, so both router Wi-Fi and the Valve dongle work with no config toggling.
+  *(Revert anytime with `"Disabled"`. Caveat: depends on your router/switch dropping `>1500 B` L2 frames cleanly rather than fragmenting them, and any local-LAN UDP app attempting to send `>1500 B` to a `1500`-MTU LAN peer will have those datagrams dropped.)*
+
+- **Option B — `disableUberLink` (router Wi-Fi only, no dongle):**
+  Switches the PC to the plain UDP transport, which sends no MTU probes:
+  1. On the Frame, set `DROP_VRLINK_MTU_PROBE=2` in `/etc/default/frame-slo`, restart `frame-slo.service`, and use `sudo /var/lib/frame-slo/status.sh` to verify the filter is active.
+  2. Close SteamVR, then add `"disableUberLink" : true,` inside the `"driver_vrlink"` block in `C:\Program Files (x86)\Steam\config\steamvr.vrsettings`.
+  3. Start SteamVR and connect from the headset. Remove the PC setting before disabling or uninstalling the headset filter.
 
 > [!WARNING]
-> `disableUberLink` **requires** `frame-SLO`'s MTU-probe filter on the headset. Without it, the PC's plain UDP transport rejects the headset's first probe as an invalid session and kicks the headset with *"Wrong Streaming Key (Please re-launch)"* about one second after connecting. It is also untested with the Valve dongle; remove the line if you use the dongle.
+> Option B (`disableUberLink`) **requires** `frame-SLO`'s MTU-probe filter on the headset. Without it, the PC's plain UDP transport rejects the headset's first probe as an invalid session and kicks the headset with *"Wrong Streaming Key (Please re-launch)"* about one second after connecting. It is also untested with the Valve dongle; use Option A if you use both router Wi-Fi and the dongle.
 
 ## Uninstall
 
