@@ -124,9 +124,9 @@ detect_vrlink_mode() {
     addresses=$(ip -o addr show 2>/dev/null) || return 1
     sockets=$(timeout 3s ss -H -unap 2>/dev/null) || return 1
     # Inspect the local endpoint, not peer IPs or aggregate interface traffic.
-    detected=$(printf '%s\n' "$sockets" | awk -v addresses="$addresses" '
+    detected=$(printf '%s\n' "$sockets" | ADDRESSES="$addresses" awk '
         BEGIN {
-            n = split(addresses, rows, "\n")
+            n = split(ENVIRON["ADDRESSES"], rows, "\n")
             for (i = 1; i <= n; i++) {
                 split(rows[i], fields, " ")
                 sub(/\/.*/, "", fields[4])
@@ -442,6 +442,8 @@ suppress_wlanap() {
         [ "$credentials" = "$(cat "$WLANAP_STATE")" ] || return 0
     else
         save_state "$WLANAP_STATE" "$credentials" || return 1
+        softapmanager_restarted=0
+        next_ap_create=0
     fi
     if timeout 3s softapcmd teardown >/dev/null 2>&1; then
         log "router stream active -> requested SoftAP teardown"
@@ -449,6 +451,7 @@ suppress_wlanap() {
 }
 
 next_ap_create=0
+softapmanager_restarted=0
 restore_wlanap() {
     local reason="$1"
     [ -f "$WLANAP_STATE" ] || return 0
@@ -463,16 +466,18 @@ restore_wlanap() {
             log "$reason -> wlanap is already running with a different configuration"
         fi
         rm -f -- "$WLANAP_STATE"
+        softapmanager_restarted=0
+        next_ap_create=0
         return
     fi
     if [ "$SECONDS" -ge "$next_ap_create" ]; then
-        next_ap_create=$((SECONDS + 5))
         mapfile -t credentials < "$WLANAP_STATE" || return 1
         if [ "${#credentials[@]}" -eq 2 ] && [ -n "${credentials[0]}" ] && [ -n "${credentials[1]}" ]; then
-            # Clear softapmanager's cached 6 GHz STA frequency when wlan0 is no longer connected,
+            # Clear softapmanager's cached 6 GHz STA frequency once when wlan0 is disconnected,
             # otherwise HBS6 splits AP down to 5 GHz 80 MHz instead of 6 GHz 160 MHz.
             st=$(state_of 2>/dev/null || true)
-            if [ "$st" != 100 ]; then
+            if [ "$st" != 100 ] && [ "$softapmanager_restarted" -eq 0 ]; then
+                softapmanager_restarted=1
                 if timeout 8s systemctl restart softapmanager >/dev/null 2>&1; then
                     log "$reason -> restarted softapmanager (wlan0 disconnected, clearing cached STA band)"
                     sleep 1
@@ -485,12 +490,16 @@ restore_wlanap() {
                         log "$reason -> wlanap is already running with a different configuration"
                     fi
                     rm -f -- "$WLANAP_STATE"
+                    softapmanager_restarted=0
+                    next_ap_create=0
                     return 0
                 fi
             fi
             if ! timeout 3s softapcmd create "${credentials[0]}" "${credentials[1]}" hbs6 noroute >/dev/null 2>&1; then
                 log "WARNING: $reason -> SoftAP recreation failed; keeping saved credentials for retry"
             fi
+            # softapmanager takes ~5-7s for firewall-cmd, hostapd, and refresh; do not interrupt it.
+            next_ap_create=$((SECONDS + 15))
         fi
     fi
     return 1
