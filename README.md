@@ -10,7 +10,7 @@ Enforces **Single Link Operation** on Valve Steam Frame's shared Qualcomm WCN785
 - **Automatic mutual exclusion**: detects whichever interface VR Link is streaming over and temporarily silences the idle one (`wlanap` off during router streaming, `wlan0` unmanaged during dongle streaming)
 - **Reduces PCIe ASPM tail-packet stalls**: temporarily disables enabled WCN7850 ASPM controls during a verified SteamVR Link connection or sustained Wi-Fi traffic (`>= 4 Mbps` at the default sampling interval), and restores them after idle
 - **Marks SteamVR Link uplink for WMM**: sets `DSCP CS5` on outbound UDP port `10400` using `nftables`. CS5 maps to `AC_VI` with the default Linux mapping; the wireless QoS policy determines the final queue
-- **Stops SteamVR Link's once-per-second MTU-probe stalls**: the headset's `vrlink` sends an UberLink MTU probe every second cycling `12 / 1376 / 2212 / 3152 B`; on a normal `1500`-MTU network the PC echoes the `2212`/`3152 B` ones back as IPv4 fragments in the middle of the video burst, stalling the downlink `~20–25 ms` (`SVLFEC: substantive retry` + audio fade-outs, `~2/min`). `frame-SLO` drops only the headset's probe *requests* on `wlan0` (never on the dongle link, skipped if `wlan0` MTU `>= 3180`). See [docs/FINDINGS.md](docs/FINDINGS.md#7-steamvr-link-uberlink-mtu-probe-stalls-1000-s-clock) and the optional PC tweak below.
+- **Stops SteamVR Link's once-per-second MTU-probe stalls**: the headset's `vrlink` sends an UberLink MTU probe every second cycling `12 / 1376 / 2212 / 3152 B`; on a normal `1500`-MTU network the PC echoes the `2212`/`3152 B` ones back as IPv4 fragments in the middle of the video burst, stalling the downlink `~20-25 ms` (`SVLFEC: substantive retry` + audio fade-outs, `~2/min`). `frame-SLO` drops only the headset's probe *requests* on `wlan0` (never on the dongle link, skipped if `wlan0` MTU `>= 3180`). See [docs/FINDINGS.md](docs/FINDINGS.md#7-steamvr-link-uberlink-mtu-probe-stalls-1000-s-clock) and the optional PC tweak below.
 - **Fixes premature packet drops**: overrides stock `rx_reorder_timeout=2,2,2,2` back to upstream `ath12k` defaults (`100/100/100/40 ms`, [SteamOS#2952](https://github.com/ValveSoftware/SteamOS/issues/2952))
 - **Fixes post-sleep Wi-Fi degradation**: reloads `ath12k_wifi7` after deep suspend so WCN7850 firmware, `rx_reorder_timeout`, and MSI IRQs come back fresh instead of hitting periodic `1.0006 s` `StreamReset` / `HostRxLoss` bursts
 - **Automatic recovery**: restores owned settings when the verified link drops, changes, or the service stops. Unfinished restoration is kept in a root-only runtime directory for retries
@@ -19,13 +19,15 @@ Enforces **Single Link Operation** on Valve Steam Frame's shared Qualcomm WCN785
 > [!NOTE]
 > `frame-SLO` does **not** touch your Wi-Fi regulatory domain by default. On EU 6 GHz routers, forcing `--regdom US` actually **reduces** hardware TX power on Steam Frame (measured `5.0 dBm` under `US` vs `18.5 dBm` under stock `IT`; see [docs/FINDINGS.md](docs/FINDINGS.md)). Only pass `--regdom` if you have a specific reason and verify local RF regulations first.
 
-## Install
+## Install with Cornice
 
-Open **Konsole** on your Steam Frame, and type in:
+`frame-SLO` is installed and updated through [Cornice](https://github.com/kekkodance/cornice). Open **Konsole** on your Steam Frame and run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kekkodance/frame-SLO/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/kekkodance/cornice/main/install.sh | sh -s -- --enable slo
 ```
+
+This installs Cornice with **Single-Link Operation** already enabled. Configure options anytime in **Settings -> Cornice**.
 
 ## How does it work?
 
@@ -59,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/kekkodance/frame-SLO/main/install.s
 
 The headset filter removes the headset's own `1 s` probe clock (Clock B). The PC (`vrserver.exe`) runs a second, independent `1 s` probe clock (Clock A) that `frame-SLO` cannot touch from the headset. If your router hits the fragmentation stall (see [docs/FINDINGS.md](docs/FINDINGS.md#7-steamvr-link-uberlink-mtu-probe-stalls-1000-s-clock)), you have two PC-side options:
 
-- **Option A — `Jumbo Frame = 4088 Bytes` on PC Ethernet (works with UberLink & the Valve dongle):**
+- **Option A: `Jumbo Frame = 4088 Bytes` on PC Ethernet (works with UberLink & the Valve dongle):**
   Run in an Administrator PowerShell (replace `"Ethernet"` if your wired NIC has a different name; leave the dongle at `1500`):
   ```powershell
   Set-NetAdapterAdvancedProperty -Name "Ethernet" -DisplayName "Jumbo Frame" -DisplayValue "4088 Bytes"
@@ -67,9 +69,9 @@ The headset filter removes the headset's own `1 s` probe clock (Clock B). The PC
   Windows then sends the PC's `2212 B` and `3152 B` probes as single unfragmented Ethernet frames instead of IPv4 fragments. On routers whose `1500`-MTU Ethernet → Wi-Fi L2 bridge silently drops oversized frames (verified on a TP-Link Archer BE550), those probes never fragment or stall the video burst, while normal `1376 B` VR Link traffic and TCP (`MSS = 1460`) pass unchanged. UberLink and `"allowMultipleLinks": true` stay enabled, so both router Wi-Fi and the Valve dongle work with no config toggling.
   *(Revert anytime with `"Disabled"`. Caveat: depends on your router/switch dropping `>1500 B` L2 frames cleanly rather than fragmenting them, and any local-LAN UDP app attempting to send `>1500 B` to a `1500`-MTU LAN peer will have those datagrams dropped.)*
 
-- **Option B — `disableUberLink` (router Wi-Fi only, no dongle):**
+- **Option B: `disableUberLink` (router Wi-Fi only, no dongle):**
   Switches the PC to the plain UDP transport, which sends no MTU probes:
-  1. On the Frame, set `DROP_VRLINK_MTU_PROBE=2` in `/etc/default/frame-slo`, restart `frame-slo.service`, and use `sudo /var/lib/frame-slo/status.sh` to verify the filter is active.
+  1. On the Frame, set **Drop UberLink MTU Probes** to **Always (PC disableUberLink)** in **Settings -> Cornice** (under Single-Link Operation -> Advanced), or set `DROP_VRLINK_MTU_PROBE=2` in `/etc/default/cornice-slo` and restart `cornice-slo.service`.
   2. Close SteamVR, then add `"disableUberLink" : true,` inside the `"driver_vrlink"` block in `C:\Program Files (x86)\Steam\config\steamvr.vrsettings`.
   3. Start SteamVR and connect from the headset. Remove the PC setting before disabling or uninstalling the headset filter.
 
@@ -78,19 +80,13 @@ The headset filter removes the headset's own `1 s` probe clock (Clock B). The PC
 
 ## Uninstall
 
-Open **Konsole** on your Steam Frame, and type in:
+Toggle **Single-Link Operation** off in **Settings -> Cornice**, or remove Cornice completely from **Konsole**:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kekkodance/frame-SLO/main/uninstall.sh | sh
+curl -fsSL https://raw.githubusercontent.com/kekkodance/cornice/main/uninstall.sh | sh
 ```
 
-Or offline from the headset:
-
-```sh
-sudo /var/lib/frame-slo/uninstall.sh
-```
-
-Reboot if asked to apply the restored module configuration.
+Reboot if asked to apply the restored module configuration. If you are still on an older standalone install, run `sudo /var/lib/frame-slo/uninstall.sh`.
 
 ## License
 
